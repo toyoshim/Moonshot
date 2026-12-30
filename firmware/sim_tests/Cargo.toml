@@ -1,0 +1,18 @@
+[package]
+name = "moonshot-sim-tests"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aun-front = { path = "../chlib/third_party/aun/crates/aun-front" }
+aun-mcs51 = { path = "../chlib/third_party/aun/crates/aun-mcs51" }
+sim559 = { path = "../chlib/third_party/sim559" }
+
+[profile.dev.package.sim559]
+opt-level = 3
+
+[profile.dev.package.aun-mcs51]
+opt-level = 2
+
+[profile.dev.package.aun-front]
+opt-level = 2
