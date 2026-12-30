@@ -1,0 +1,162 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Hardware board definitions for Moonshot PROTO1.
+
+use io::*;
+use uart1::*;
+
+pub const BOARD_IS_PROTO1: bool = true;
+pub const BOARD_MODE_LAST: u8 = 2u8; // MODE_SAFE
+pub const BOARD_CYBER_IE: u8 = B_IE_RXD1_LO;
+
+extern "asm" {
+    fn moonshot_atari_wait(count: u16 in dptr);
+    fn moonshot_wait_com_high(timeout: u16 in dptr) -> u16 in dptr;
+    fn moonshot_wait_com_low(timeout: u16 in dptr) -> u16 in dptr;
+}
+
+#[export("_moonshot_atari_wait")]
+#[naked]
+pub unsafe fn asm_moonshot_atari_wait() {
+    // 29-31 cycles/tick (0.604-0.646 us/tick), matching legacy SDCC wait().
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wait_done",
+        "_ms_wait_loop:",
+        "mov a, dpl",
+        "jnz _ms_wait_dec_lo",
+        "dec dph",
+        "_ms_wait_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wait_loop",
+        "_ms_wait_done:",
+        "ret"
+    );
+}
+
+#[export("_moonshot_wait_com_high")]
+#[naked]
+pub unsafe fn asm_moonshot_wait_com_high() {
+    // Polls P2.6 (bit address 0xA6) until HIGH or timeout expires.
+    // Returns remaining count in DPTR (0 => timed out).
+    // 22-24 cycles/tick (0.458-0.500 us/tick).
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wch_done",
+        "_ms_wch_loop:",
+        "jb 0xA6, _ms_wch_done",
+        "mov a, dpl",
+        "jnz _ms_wch_dec_lo",
+        "dec dph",
+        "_ms_wch_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wch_loop",
+        "_ms_wch_done:",
+        "ret"
+    );
+}
+
+#[export("_moonshot_wait_com_low")]
+#[naked]
+pub unsafe fn asm_moonshot_wait_com_low() {
+    // Polls P2.6 (bit address 0xA6) until LOW or timeout expires.
+    // 22-24 cycles/tick (0.458-0.500 us/tick).
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wcl_done",
+        "_ms_wcl_loop:",
+        "jnb 0xA6, _ms_wcl_done",
+        "mov a, dpl",
+        "jnz _ms_wcl_dec_lo",
+        "dec dph",
+        "_ms_wcl_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wcl_loop",
+        "_ms_wcl_done:",
+        "ret"
+    );
+}
+
+#[inline(always)]
+pub(crate) fn board_atari_wait(count: u16) {
+    unsafe { moonshot_atari_wait(count); }
+}
+
+#[inline(always)]
+pub(crate) fn board_wait_com_high(timeout: u16) -> u16 {
+    unsafe { moonshot_wait_com_high(timeout) }
+}
+
+#[inline(always)]
+pub(crate) fn board_wait_com_low(timeout: u16) -> u16 {
+    unsafe { moonshot_wait_com_low(timeout) }
+}
+
+#[inline(always)]
+pub(crate) fn board_com_is_high() -> bool {
+    io_bit_in(P2, P2_6_BIT)
+}
+
+#[inline(always)]
+#[reentrant]
+pub(crate) fn board_set_low_cycle_signals(v: u8) {
+    io_out(P2, 0x20u8 | (v & 0x0Fu8));
+}
+
+#[inline(always)]
+pub(crate) fn board_set_high_cycle_signals(v: u8) {
+    io_out(P2, 0x30u8 | (v & 0x0Fu8));
+}
+
+#[inline(always)]
+pub(crate) fn board_set_ready() {
+    io_bit_out(P2, P2_5_BIT, false);
+}
+
+#[inline(always)]
+#[reentrant]
+pub(crate) fn board_reset_ready() {
+    io_bit_out(P2, P2_5_BIT, true);
+}
+
+#[inline(always)]
+pub(crate) fn board_prepare_cyber_mode() {}
+
+pub(crate) fn board_init_pins() {
+    uart1_init(UART1_P2, Uart1Speed::Baud115200);
+}
+
+#[inline(always)]
+pub(crate) fn board_output_normal(out0: u8, _out1: u8) {
+    io_out(P2, out0);
+}

@@ -1,0 +1,345 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use hid_types::*;
+use settings::*;
+
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut DIGITAL: [u16; 2] = [0u16; 2];
+
+#[space(XData)]
+static mut ANALOG: [u16; 12] = [0u16; 12];
+
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut RAW_DIGITAL: [u16; 2] = [0u16; 2];
+
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut RAW_ANALOG: [u16; 12] = [0u16; 12];
+
+#[inline(always)]
+fn analog_slot(player: u8, index: u8) -> u16 {
+    let p: u16 = (player & 1u8) as u16;
+    let i: u16 = (index as| u8 in 0..=5) as u16;
+    (p * 6u16) +% i
+}
+
+fn button_check(index: u16, data: &[u8], off: u16) -> bool {
+    if index == 0xFFFFu16 {
+        return false;
+    }
+    let byte: u16 = off +% (index >> 3u16);
+    let bit: u8 = (index & 7u16) as u8;
+    (data[byte] & (1u8 << bit)) != 0u8
+}
+
+pub(crate) fn analog_check(info: &HidInfo, data: &[u8], off: u16, index: u8) -> u16 {
+    let idx: u16 = (index as| u8 in 0..=5) as u16;
+    let axis_bit: u16 = info.axis[idx];
+    if axis_bit == 0xFFFFu16 {
+        return 0x8000u16;
+    }
+    let sz: u8 = info.axis_size[idx];
+    if sz == 8u8 {
+        let mut v: u8 = data[off +% (axis_bit >> 3u16)];
+        v = v << info.axis_shift[idx];
+        if info.axis_sign[idx] {
+            v = v +% 0x80u8;
+        }
+        if info.axis_polarity[idx] {
+            v = 0xFFu8 -% v;
+        }
+        return (v as u16) << 8u16;
+    }
+    if sz == 10u8 || sz == 12u8 {
+        let byte_index: u16 = off +% (axis_bit >> 3u16);
+        let l: u16 = data[byte_index] as u16;
+        let h: u16 = data[byte_index +% 1u16] as u16;
+        let mut v: u16 = (((h << 8u16) | l) >> (axis_bit & 7u16)) << (16u16 -% (sz as u16));
+        v = v << (info.axis_shift[idx] as u16);
+        if info.axis_sign[idx] {
+            v = v +% 0x8000u16;
+        }
+        if info.axis_polarity[idx] {
+            v = 0xFFFFu16 -% v;
+        }
+        return v;
+    }
+    if sz == 16u8 {
+        let byte_index: u16 = off +% (axis_bit >> 3u16);
+        let mut v: u16 = (data[byte_index] as u16) | ((data[byte_index +% 1u16] as u16) << 8u16);
+        v = v << (info.axis_shift[idx] as u16);
+        if info.axis_sign[idx] {
+            v = v +% 0x8000u16;
+        }
+        if info.axis_polarity[idx] {
+            v = 0xFFFFu16 -% v;
+        }
+        return v;
+    }
+    0x8000u16
+}
+
+pub(crate) fn controller_reset(player: u8) {
+    let p: u16 = (player & 1u8) as u16;
+    let base: u16 = p * 6u16;
+    for i in 0u16..6u16 {
+        ANALOG[base +% i] = 0u16;
+    }
+    critical {
+        DIGITAL[p] = 0u16;
+        RAW_DIGITAL[p] = 0u16;
+        for i in 0u16..6u16 {
+            RAW_ANALOG[base +% i] = 0u16;
+        }
+    }
+}
+
+pub(crate) fn controller_update(hub: u8, info: &HidInfo, data: &[u8], size: u16) {
+    let mut off: u16 = 0u16;
+    if info.report_id != 0u8 {
+        if size == 0u16 || info.report_id != data[0] {
+            return;
+        }
+        off = 1u16;
+    }
+    if info.hid_state != HID_STATE_READY {
+        controller_reset(hub);
+        return;
+    }
+
+    let mut u: bool = button_check(info.dpad[0], data, off);
+    let mut d: bool = button_check(info.dpad[1], data, off);
+    let mut l: bool = button_check(info.dpad[2], data, off);
+    let mut r: bool = button_check(info.dpad[3], data, off);
+
+    if info.hat != 0xFFFFu16 {
+        let byte: u16 = off +% (info.hat >> 3u16);
+        let bit: u8 = (info.hat & 7u16) as u8;
+        let hat: u8 = (data[byte] >> bit) & 0x0Fu8;
+        match hat {
+            0u8 => { u = true; }
+            1u8 => { u = true; r = true; }
+            2u8 => { r = true; }
+            3u8 => { r = true; d = true; }
+            4u8 => { d = true; }
+            5u8 => { d = true; l = true; }
+            6u8 => { l = true; }
+            7u8 => { l = true; u = true; }
+            _ => {}
+        }
+    }
+
+    let mut raw_data: u16 = (if u { 0x8000u16 } else { 0u16 })
+        | (if d { 0x4000u16 } else { 0u16 })
+        | (if l { 0x2000u16 } else { 0u16 })
+        | (if r { 0x1000u16 } else { 0u16 });
+
+    let p: u16 = (hub & 1u8) as u16;
+    let base: u16 = p * 6u16;
+
+    for i in 0u8..6u8 {
+        let value: u16 = analog_check(info, data, off, i);
+        let slot: u16 = base +% (i as u16);
+        critical {
+            RAW_ANALOG[slot] = value;
+        }
+        if i == 0u8 {
+            if value < 0x6000u16 {
+                l = true;
+            }
+            if value > 0xA000u16 {
+                r = true;
+            }
+        } else if i == 1u8 {
+            if value < 0x6000u16 {
+                u = true;
+            }
+            if value > 0xA000u16 {
+                d = true;
+            }
+        }
+        let index: u8 = settings_get_analog(i);
+        if index != 0xFFu8 {
+            // Polarity support handled here, works from 1.02.0.
+            let mapped: u16 = if (index & 4u8) != 0u8 {
+                0xFFFFu16 -% value
+            } else {
+                value
+            };
+            ANALOG[base +% ((index & 3u8) as u16)] = mapped;
+        }
+    }
+
+    let mut digital_map1: u8 = 0u8;
+    let mut digital_map2: u8 = 0u8;
+    if u {
+        digital_map1 = digital_map1 | settings_get_digital_map1(0u8);
+        digital_map2 = digital_map2 | settings_get_digital_map2(0u8);
+    }
+    if d {
+        digital_map1 = digital_map1 | settings_get_digital_map1(1u8);
+        digital_map2 = digital_map2 | settings_get_digital_map2(1u8);
+    }
+    if l {
+        digital_map1 = digital_map1 | settings_get_digital_map1(2u8);
+        digital_map2 = digital_map2 | settings_get_digital_map2(2u8);
+    }
+    if r {
+        digital_map1 = digital_map1 | settings_get_digital_map1(3u8);
+        digital_map2 = digital_map2 | settings_get_digital_map2(3u8);
+    }
+
+    for i in 0u8..12u8 {
+        let pressed: bool = button_check(info.button[i as u16], data, off);
+        if pressed {
+            raw_data = raw_data | (1u16 << ((11u8 -% i) as u16));
+        }
+        let entry: u8 = 4u8 +% i;
+        let rapid_fire: u8 = settings_get_digital_rapid(entry);
+        if settings_rapid_is_on(rapid_fire) && pressed {
+            digital_map1 = digital_map1 | settings_get_digital_map1(entry);
+            digital_map2 = digital_map2 | settings_get_digital_map2(entry);
+        }
+    }
+
+    let mapped_digital: u16 = ((digital_map1 as u16) << 8u16) | (digital_map2 as u16);
+    critical {
+        DIGITAL[p] = mapped_digital;
+        RAW_DIGITAL[p] = raw_data;
+    }
+}
+
+pub(crate) fn controller_digital(player: u8) -> u16 {
+    let p: u16 = (player & 1u8) as u16;
+    critical {
+        DIGITAL[p]
+    }
+}
+
+pub(crate) fn controller_analog(player: u8, index: u8) -> u16 {
+    ANALOG[analog_slot(player, index)]
+}
+
+#[requires(di)]
+#[inline(always)]
+pub(crate) fn controller_digital_locked(player: u8) -> u16 {
+    DIGITAL[(player & 1u8) as u16]
+}
+
+#[requires(di)]
+#[inline(always)]
+pub(crate) fn controller_raw_digital_locked(player: u8) -> u16 {
+    RAW_DIGITAL[(player & 1u8) as u16]
+}
+
+#[requires(di)]
+#[inline(always)]
+pub(crate) fn controller_raw_analog_locked(player: u8, index: u8) -> u16 {
+    RAW_ANALOG[analog_slot(player, index)]
+}
+
+#[test]
+fn test_controller_analog_widths_and_modifiers() {
+    let mut info: HidInfo = HidInfo { .. };
+    info.clear_fields();
+    info.hid_state = HID_STATE_READY;
+
+    // Axis 0: 8-bit unsigned at bit 0
+    info.axis[0] = 0u16;
+    info.axis_size[0] = 8u8;
+    // Axis 1: 8-bit signed + polarity inverted at bit 8
+    info.axis[1] = 8u16;
+    info.axis_size[1] = 8u8;
+    info.axis_sign[1] = true;
+    info.axis_polarity[1] = true;
+    // Axis 2: 12-bit at bit 16 (byte 2..3), bit-aligned 0
+    info.axis[2] = 16u16;
+    info.axis_size[2] = 12u8;
+    // Axis 3: 12-bit at bit 28 (byte 3 bit 4..byte 4)
+    info.axis[3] = 28u16;
+    info.axis_size[3] = 12u8;
+    // Axis 4: 16-bit signed + inverted at bit 40 (byte 5..6)
+    info.axis[4] = 40u16;
+    info.axis_size[4] = 16u8;
+    info.axis_sign[4] = true;
+    info.axis_polarity[4] = true;
+    // Axis 5: unused (0xFFFF) -> 0x8000
+
+    // Byte 0: 0x40 -> 0x4000
+    // Byte 1: 0x00 (+0x80 = 0x80, inv = 0x7F -> 0x7F00)
+    // Bytes 2..4: axis2 = 0xABC (low 12 bits), axis3 = 0x123 (high 12 bits)
+    //   byte2 = 0xBC, byte3 = 0x3A, byte4 = 0x12
+    // Bytes 5..6: 0x0000 (+0x8000 = 0x8000, inv = 0x7FFF)
+    let report: [u8; 8] = [0x40u8, 0x00u8, 0xBCu8, 0x3Au8, 0x12u8, 0x00u8, 0x00u8, 0x00u8];
+    assert!(analog_check(&info, &report, 0u16, 0u8) == 0x4000u16);
+    assert!(analog_check(&info, &report, 0u16, 1u8) == 0x7F00u16);
+    assert!(analog_check(&info, &report, 0u16, 2u8) == 0xABC0u16);
+    assert!(analog_check(&info, &report, 0u16, 3u8) == 0x1230u16);
+    assert!(analog_check(&info, &report, 0u16, 4u8) == 0x7FFFu16);
+    assert!(analog_check(&info, &report, 0u16, 5u8) == 0x8000u16);
+}
+
+#[test]
+fn test_controller_update_mapping_hat_and_polarity() {
+    settings_load_preset();
+
+    let mut info: HidInfo = HidInfo { .. };
+    info.clear_fields();
+    info.hid_state = HID_STATE_READY;
+    info.report_id = 0x01u8;
+    // Hat at bit 0 (4 bits), buttons 0..11 at bits 8..19, axes 0..1 (8-bit) at bits 24, 32
+    info.hat = 0u16;
+    for b in 0u8..12u8 {
+        info.button[b as u16] = 8u16 +% (b as u16);
+    }
+    info.axis[0] = 24u16;
+    info.axis_size[0] = 8u8;
+    info.axis[1] = 32u16;
+    info.axis_size[1] = 8u8;
+
+    // Report ID mismatch is ignored
+    let wrong: [u8; 6] = [0x02u8, 0x00u8, 0xFFu8, 0xFFu8, 0x00u8, 0x00u8];
+    controller_reset(0u8);
+    controller_update(0u8, &info, &wrong, 6u16);
+    assert!(controller_digital(0u8) == 0u16);
+
+    // Report ID 0x01: hat=1 (Up+Right), button[0] (B1) + button[8] (Select -> map 0x8000),
+    // axis0=0x80 (neutral), axis1=0xC0 (>0xA000 -> Down!)
+    // Default analog map: axis0 -> ch1, axis1 -> ch0
+    let pkt: [u8; 6] = [0x01u8, 0x01u8, 0x01u8, 0x01u8, 0x80u8, 0xC0u8];
+    controller_update(0u8, &info, &pkt, 6u16);
+
+    // Raw digital: Up(0x8000) | Right(0x1000) | btn0(0x0800) | btn8(0x0008) = 0x9808
+    // Note: Down came from axis1 (0xC000 > 0xA000), which updates d AFTER raw_data is built for dpad/hat!
+    let raw_d: u16 = critical { controller_raw_digital_locked(0u8) };
+    assert!(raw_d == 0x9808u16);
+
+    // Mapped digital: U(0x2000) | D(0x1000) | R(0x0400) | B1(0x0200) | btn8=entry12(0x8000) = 0xB600
+    assert!(controller_digital(0u8) == 0xB600u16);
+
+    // Mapped analog: ch0 gets axis1 (0xC000), ch1 gets axis0 (0x8000)
+    assert!(controller_analog(0u8, 0u8) == 0xC000u16);
+    assert!(controller_analog(0u8, 1u8) == 0x8000u16);
+
+    // Test polarity inversion bit (index | 4)
+    let mut map: [u8; 70] = [0u8; 70];
+    critical {
+        settings_load_map_locked(&mut map);
+    }
+    map[65] = 0u8 | 4u8; // axis 1 -> ch 0 inverted
+    critical {
+        settings_save_map_locked(&map);
+    }
+    controller_update(0u8, &info, &pkt, 6u16);
+    assert!(controller_analog(0u8, 0u8) == (0xFFFFu16 -% 0xC000u16));
+
+    // Disconnect clears outputs
+    info.hid_state = HID_STATE_DISCONNECTED;
+    controller_update(0u8, &info, &pkt, 6u16);
+    assert!(controller_digital(0u8) == 0u16);
+    assert!(controller_analog(0u8, 0u8) == 0u16);
+}

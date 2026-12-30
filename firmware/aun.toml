@@ -1,0 +1,25 @@
+# Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be found
+# in the LICENSE file.
+#
+# Root Aun manifest for Moonshot firmware host unit tests (`aun test aun.toml`).
+# To build the CH559 binaries (`moonshot.bin`, `moonshot_proto1.bin`), use `make`.
+
+sources = [
+    "chlib/src/ch559_target.aun",
+    "chlib/src/io.aun",
+    "chlib/src/ch559.aun",
+    "chlib/src/gpio.aun",
+    "chlib/src/timer3.aun",
+    "chlib/src/flash.aun",
+    "chlib/src/led.aun",
+    "chlib/src/i2c.aun",
+    "chlib/src/usb/hid/hid_types.aun",
+    "src/version.aun",
+    "src/settings.aun",
+    "src/controller.aun",
+    "src/command.aun",
+    "src/board/ms2/board.aun",
+    "src/atari.aun",
+    "src/grove.aun",
+]

@@ -1,0 +1,240 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Hardware board definitions for Moonshot Rev2/Rev3 (MS2).
+
+use gpio::*;
+use io::*;
+
+pub const BOARD_IS_PROTO1: bool = false;
+pub const BOARD_MODE_LAST: u8 = 4u8; // MODE_LR
+pub const BOARD_CYBER_IE: u8 = B_IE_P1_4_LO;
+
+// Bit-remapping lookup tables for MS2 output wiring (stored in ROM).
+const SWAPH: [u8; 16] = [
+    0x00u8, // xxxx0000 => 00xxxx00
+    0x80u8, // xxxx0001 => 10xxxx00
+    0x02u8, // xxxx0010 => 00xxxx10
+    0x82u8, // xxxx0011 => 10xxxx10
+    0x01u8, // xxxx0100 => 00xxxx01
+    0x81u8, // xxxx0101 => 10xxxx01
+    0x03u8, // xxxx0110 => 00xxxx11
+    0x83u8, // xxxx0111 => 10xxxx11
+    0x40u8, // xxxx1000 => 01xxxx00
+    0xC0u8, // xxxx1001 => 11xxxx00
+    0x42u8, // xxxx1010 => 01xxxx10
+    0xC2u8, // xxxx1011 => 11xxxx10
+    0x41u8, // xxxx1100 => 01xxxx01
+    0xC1u8, // xxxx1101 => 11xxxx01
+    0x43u8, // xxxx1110 => 01xxxx11
+    0xC3u8, // xxxx1111 => 11xxxx11
+];
+
+const SWAPL: [u8; 16] = [
+    0x00u8, // xxxx0000 => xxxx0000
+    0x02u8, // xxxx0001 => xxxx0010
+    0x01u8, // xxxx0010 => xxxx0001
+    0x03u8, // xxxx0011 => xxxx0011
+    0x04u8, // xxxx0100 => xxxx0100
+    0x06u8, // xxxx0101 => xxxx0110
+    0x05u8, // xxxx0110 => xxxx0101
+    0x07u8, // xxxx0111 => xxxx0111
+    0x08u8, // xxxx1000 => xxxx1000
+    0x0Au8, // xxxx1001 => xxxx1010
+    0x09u8, // xxxx1010 => xxxx1001
+    0x0Bu8, // xxxx1011 => xxxx1011
+    0x0Cu8, // xxxx1100 => xxxx1100
+    0x0Eu8, // xxxx1101 => xxxx1110
+    0x0Du8, // xxxx1110 => xxxx1101
+    0x0Fu8, // xxxx1111 => xxxx1111
+];
+
+extern "asm" {
+    fn moonshot_atari_wait(count: u16 in dptr);
+    fn moonshot_wait_com_high(timeout: u16 in dptr) -> u16 in dptr;
+    fn moonshot_wait_com_low(timeout: u16 in dptr) -> u16 in dptr;
+}
+
+// Cycle-accurate timing primitives for CH559 E8051 1T @ 48 MHz (48 cycles = 1 us).
+// Touch only A, DPL, DPH (register-bank agnostic, safe from bank3 Gpio ISR).
+//
+// Legacy SDCC reference measurements (atari.asm):
+//   - wait(count):              ~30.5 cycles/tick (0.635 us/tick)
+//   - wait_posedge/negedge/COM: ~23.0 cycles/tick (0.480 us/tick)
+
+#[export("_moonshot_atari_wait")]
+#[naked]
+pub unsafe fn asm_moonshot_atari_wait() {
+    // 29-31 cycles/tick (0.604-0.646 us/tick), independent of GPIO_COM level.
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wait_done",
+        "_ms_wait_loop:",
+        "mov a, dpl",
+        "jnz _ms_wait_dec_lo",
+        "dec dph",
+        "_ms_wait_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wait_loop",
+        "_ms_wait_done:",
+        "ret"
+    );
+}
+
+#[export("_moonshot_wait_com_high")]
+#[naked]
+pub unsafe fn asm_moonshot_wait_com_high() {
+    // Polls P1.4 (bit address 0x94) until HIGH or timeout expires.
+    // Returns remaining count in DPTR (0 => timed out; elapsed = timeout - ret).
+    // 22-24 cycles/tick (0.458-0.500 us/tick).
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wch_done",
+        "_ms_wch_loop:",
+        "jb 0x94, _ms_wch_done",
+        "mov a, dpl",
+        "jnz _ms_wch_dec_lo",
+        "dec dph",
+        "_ms_wch_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wch_loop",
+        "_ms_wch_done:",
+        "ret"
+    );
+}
+
+#[export("_moonshot_wait_com_low")]
+#[naked]
+pub unsafe fn asm_moonshot_wait_com_low() {
+    // Polls P1.4 (bit address 0x94) until LOW or timeout expires.
+    // Returns remaining count in DPTR (0 => timed out).
+    // 22-24 cycles/tick (0.458-0.500 us/tick).
+    asm!(
+        "mov a, dpl",
+        "orl a, dph",
+        "jz _ms_wcl_done",
+        "_ms_wcl_loop:",
+        "jnb 0x94, _ms_wcl_done",
+        "mov a, dpl",
+        "jnz _ms_wcl_dec_lo",
+        "dec dph",
+        "_ms_wcl_dec_lo:",
+        "dec dpl",
+        "nop",
+        "nop",
+        "nop",
+        "mov a, dpl",
+        "orl a, dph",
+        "jnz _ms_wcl_loop",
+        "_ms_wcl_done:",
+        "ret"
+    );
+}
+
+#[inline(always)]
+pub(crate) fn board_atari_wait(count: u16) {
+    unsafe { moonshot_atari_wait(count); }
+}
+
+#[inline(always)]
+pub(crate) fn board_wait_com_high(timeout: u16) -> u16 {
+    unsafe { moonshot_wait_com_high(timeout) }
+}
+
+#[inline(always)]
+pub(crate) fn board_wait_com_low(timeout: u16) -> u16 {
+    unsafe { moonshot_wait_com_low(timeout) }
+}
+
+#[inline(always)]
+pub(crate) fn board_com_is_high() -> bool {
+    io_bit_in(P1, P1_4_BIT)
+}
+
+#[inline(always)]
+#[reentrant]
+pub(crate) fn board_set_low_cycle_signals(v: u8) {
+    let idx: u16 = (v & 0x0Fu8) as u16;
+    let adjusted: u8 = SWAPH[idx];
+    io_out(P4_OUT, adjusted);
+    io_out(P3, 0x20u8 | adjusted);
+    io_out(P2, 0x10u8 | SWAPL[idx]);
+}
+
+#[inline(always)]
+pub(crate) fn board_set_high_cycle_signals(v: u8) {
+    let idx: u16 = (v & 0x0Fu8) as u16;
+    let adjusted: u8 = SWAPH[idx];
+    io_out(P4_OUT, adjusted);
+    io_out(P3, 0x30u8 | adjusted);
+    io_out(P2, 0x30u8 | SWAPL[idx]);
+}
+
+#[inline(always)]
+pub(crate) fn board_set_ready() {
+    io_bit_out(P2, P2_4_BIT, false);
+    io_bit_out(P3, P3_5_BIT, false);
+}
+
+#[inline(always)]
+#[reentrant]
+pub(crate) fn board_reset_ready() {
+    io_bit_out(P2, P2_4_BIT, true);
+    io_bit_out(P3, P3_5_BIT, true);
+}
+
+#[inline(always)]
+pub(crate) fn board_prepare_cyber_mode() {
+    io_out(P2, 0xDFu8);
+}
+
+pub(crate) fn board_init_pins() {
+    pin_mode(1u8, 4u8, PinMode::InputPullup); // COM
+
+    pin_mode(3u8, 4u8, PinMode::Output); // B3
+    pin_mode(3u8, 5u8, PinMode::Output); // START
+    pin_mode(3u8, 6u8, PinMode::Output); // SELECT
+    pin_mode(3u8, 7u8, PinMode::Output); // B6
+    digital_write(3u8, 4u8, Level::High);
+    digital_write(3u8, 5u8, Level::High);
+    digital_write(3u8, 6u8, Level::High);
+    digital_write(3u8, 7u8, Level::High);
+
+    pin_mode(4u8, 0u8, PinMode::Output); // B4
+    pin_mode(4u8, 1u8, PinMode::Output); // B5
+    digital_write(4u8, 0u8, Level::High);
+    digital_write(4u8, 1u8, Level::High);
+
+    pin_mode(4u8, 2u8, PinMode::Output); // /OE
+    digital_write(4u8, 2u8, Level::Low);
+}
+
+#[inline(always)]
+pub(crate) fn board_output_normal(out0: u8, out1: u8) {
+    io_out(P2, out0);
+    io_out(P3, out1);
+    io_out(P4_OUT, out1);
+}

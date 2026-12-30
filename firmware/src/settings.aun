@@ -1,0 +1,278 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use flash::*;
+
+pub const SETTINGS_MAP_SIZE: u8 = 70u8; // 16 * 4 (digital) + 6 (analog)
+pub const SETTINGS_FLASH_SIZE: u16 = 144u16; // 4 (header) + 70 * 2 (players)
+pub const SETTINGS_NUM_SEQUENCE: u8 = 8u8;
+
+const FLASH_MAGIC: u32 = 0x3836_534Du32; // "MS68" little-endian
+const SETTINGS_VERSION: u8 = 1u8;
+
+const RAPID_PATTERNS: [u8; 8] = [
+    0x01u8, 0x01u8, 0x01u8, 0x03u8, 0x03u8, 0x07u8, 0x07u8, 0x0Fu8,
+];
+const RAPID_MASKS: [u8; 8] = [
+    0x01u8, 0x03u8, 0x07u8, 0x0Fu8, 0x1Fu8, 0x3Fu8, 0x7Fu8, 0xFFu8,
+];
+
+struct RapidSequence {
+    pattern: u8,
+    bit: u8,
+    mask: u8,
+    active: bool,
+}
+
+#[space(XData)]
+static mut SEQUENCE: [RapidSequence; 8] = [
+    RapidSequence { pattern: 0x01u8, bit: 1u8, mask: 0x01u8, active: true },
+    RapidSequence { pattern: 0x01u8, bit: 1u8, mask: 0x03u8, active: true },
+    RapidSequence { pattern: 0x01u8, bit: 1u8, mask: 0x07u8, active: true },
+    RapidSequence { pattern: 0x03u8, bit: 1u8, mask: 0x0Fu8, active: true },
+    RapidSequence { pattern: 0x03u8, bit: 1u8, mask: 0x1Fu8, active: true },
+    RapidSequence { pattern: 0x07u8, bit: 1u8, mask: 0x3Fu8, active: true },
+    RapidSequence { pattern: 0x07u8, bit: 1u8, mask: 0x7Fu8, active: true },
+    RapidSequence { pattern: 0x0Fu8, bit: 1u8, mask: 0xFFu8, active: true },
+];
+
+// Binary flash layout (144 bytes, starting at DataFlash offset 4):
+//   [0]:       version (1)
+//   [1]:       operating mode
+//   [2..4]:    padding (0, 0)
+//   [4..74]:   Player 0 map (16 * {map1, map2, rapid_fire, padding} + 6 analog)
+//   [74..144]: Player 1 map
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut FLASH_DATA: [u8; 144] = [0u8; 144];
+
+pub(crate) fn settings_load_rapid_fire_preset() {
+    for i in 0u8..8u8 {
+        let idx: u16 = i as u16;
+        SEQUENCE[idx].pattern = RAPID_PATTERNS[idx];
+        SEQUENCE[idx].bit = 1u8;
+        SEQUENCE[idx].mask = RAPID_MASKS[idx];
+        SEQUENCE[idx].active = true;
+    }
+}
+
+#[requires(di)]
+fn load_map_preset_locked() {
+    FLASH_DATA[0] = SETTINGS_VERSION;
+    FLASH_DATA[1] = 0u8;
+    FLASH_DATA[2] = 0u8;
+    FLASH_DATA[3] = 0u8;
+    for p in 0u8..2u8 {
+        let base: u16 = 4u16 +% ((p as u16) * (SETTINGS_MAP_SIZE as u16));
+        let mut bit: u16 = 0x2000u16;
+        for i in 0u8..16u8 {
+            let off: u16 = base +% ((i as u16) << 2u16);
+            if i == 12u8 {
+                FLASH_DATA[off] = 0x80u8;
+                FLASH_DATA[off +% 1u16] = 0x00u8;
+            } else if i == 13u8 {
+                FLASH_DATA[off] = 0x40u8;
+                FLASH_DATA[off +% 1u16] = 0x00u8;
+            } else {
+                FLASH_DATA[off] = (bit >> 8u16) as u8;
+                FLASH_DATA[off +% 1u16] = (bit & 0xFFu16) as u8;
+                bit = bit >> 1u16;
+            }
+            FLASH_DATA[off +% 2u16] = 0u8;
+            FLASH_DATA[off +% 3u16] = 0u8;
+        }
+        let abase: u16 = base +% 64u16;
+        FLASH_DATA[abase] = 1u8;
+        FLASH_DATA[abase +% 1u16] = 0u8;
+        FLASH_DATA[abase +% 2u16] = 3u8;
+        FLASH_DATA[abase +% 3u16] = 2u8;
+        FLASH_DATA[abase +% 4u16] = 0xFFu8;
+        FLASH_DATA[abase +% 5u16] = 0xFFu8;
+    }
+}
+
+pub(crate) fn settings_load_preset() {
+    critical {
+        load_map_preset_locked();
+    }
+    settings_load_rapid_fire_preset();
+}
+
+pub(crate) fn settings_init() {
+    let _init_ok: bool = flash_init(FLASH_MAGIC, true);
+    let mut valid: bool = false;
+    critical {
+        let ok: bool = flash_read(4u16, &mut FLASH_DATA[0u16..4u16]);
+        if ok && FLASH_DATA[0] == SETTINGS_VERSION {
+            let _ok2: bool = flash_read(8u16, &mut FLASH_DATA[4u16..144u16]);
+            valid = true;
+        } else {
+            load_map_preset_locked();
+        }
+    }
+    if !valid {
+        let _w: bool = settings_commit();
+    }
+    settings_load_rapid_fire_preset();
+}
+
+pub(crate) fn settings_rapid_sync() {
+    for i in 1u8..8u8 {
+        let idx: u16 = i as u16;
+        let mut b: u8 = SEQUENCE[idx].bit << 1u8;
+        if (b & SEQUENCE[idx].mask) == 0u8 {
+            b = 1u8;
+        }
+        SEQUENCE[idx].bit = b;
+        SEQUENCE[idx].active = (SEQUENCE[idx].pattern & b) != 0u8;
+    }
+}
+
+pub(crate) fn settings_rapid_is_on(rapid_fire: u8) -> bool {
+    let idx: u16 = (rapid_fire & 7u8) as u16;
+    SEQUENCE[idx].active
+}
+
+pub(crate) fn settings_get_digital_map1(idx: u8) -> u8 {
+    let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16);
+    critical {
+        FLASH_DATA[off]
+    }
+}
+
+pub(crate) fn settings_get_digital_map2(idx: u8) -> u8 {
+    let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16) +% 1u16;
+    critical {
+        FLASH_DATA[off]
+    }
+}
+
+pub(crate) fn settings_get_digital_rapid(idx: u8) -> u8 {
+    let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16) +% 2u16;
+    critical {
+        FLASH_DATA[off]
+    }
+}
+
+pub(crate) fn settings_get_analog(idx: u8) -> u8 {
+    let off: u16 = 68u16 +% ((idx as| u8 in 0..=5) as u16);
+    critical {
+        FLASH_DATA[off]
+    }
+}
+
+#[requires(di)]
+#[inline(always)]
+pub(crate) fn settings_load_map_locked(dst: &mut [u8]) {
+    for i in 0u8..SETTINGS_MAP_SIZE {
+        let idx: u16 = i as u16;
+        dst[idx] = FLASH_DATA[4u16 +% idx];
+    }
+}
+
+#[requires(di)]
+#[inline(always)]
+pub(crate) fn settings_save_map_locked(src: &[u8]) {
+    for i in 0u8..SETTINGS_MAP_SIZE {
+        let idx: u16 = i as u16;
+        FLASH_DATA[4u16 +% idx] = src[idx];
+    }
+}
+
+pub(crate) fn settings_load_mode() -> u8 {
+    critical {
+        FLASH_DATA[1]
+    }
+}
+
+pub(crate) fn settings_commit_mode(new_mode: u8) {
+    critical {
+        FLASH_DATA[1] = new_mode;
+        let _ok: bool = flash_write(4u16, &FLASH_DATA[0u16..4u16]);
+    }
+}
+
+pub(crate) fn settings_commit() -> bool {
+    critical {
+        flash_write(4u16, &FLASH_DATA)
+    }
+}
+
+#[test]
+fn test_settings_preset_layout_and_roundtrip() {
+    settings_load_preset();
+    assert!(settings_load_mode() == 0u8);
+
+    // Verify default digital button bit assignments match legacy settings.c:
+    // 0..3: U/D/L/R = 0x2000, 0x1000, 0x0800, 0x0400
+    assert!(settings_get_digital_map1(0u8) == 0x20u8 && settings_get_digital_map2(0u8) == 0x00u8);
+    assert!(settings_get_digital_map1(1u8) == 0x10u8 && settings_get_digital_map2(1u8) == 0x00u8);
+    assert!(settings_get_digital_map1(2u8) == 0x08u8 && settings_get_digital_map2(2u8) == 0x00u8);
+    assert!(settings_get_digital_map1(3u8) == 0x04u8 && settings_get_digital_map2(3u8) == 0x00u8);
+    // 4..5: B1/B2 = 0x0200, 0x0100
+    assert!(settings_get_digital_map1(4u8) == 0x02u8 && settings_get_digital_map2(4u8) == 0x00u8);
+    assert!(settings_get_digital_map1(5u8) == 0x01u8 && settings_get_digital_map2(5u8) == 0x00u8);
+    // 6..11: B3/B4/L1/R1/L2/R2 = 0x0080..0x0004
+    assert!(settings_get_digital_map1(6u8) == 0x00u8 && settings_get_digital_map2(6u8) == 0x80u8);
+    assert!(settings_get_digital_map1(11u8) == 0x00u8 && settings_get_digital_map2(11u8) == 0x04u8);
+    // 12..13: Start/Select special entries = 0x8000, 0x4000
+    assert!(settings_get_digital_map1(12u8) == 0x80u8 && settings_get_digital_map2(12u8) == 0x00u8);
+    assert!(settings_get_digital_map1(13u8) == 0x40u8 && settings_get_digital_map2(13u8) == 0x00u8);
+    // 14..15: L3/R3 = 0x0002, 0x0001
+    assert!(settings_get_digital_map1(14u8) == 0x00u8 && settings_get_digital_map2(14u8) == 0x02u8);
+    assert!(settings_get_digital_map1(15u8) == 0x00u8 && settings_get_digital_map2(15u8) == 0x01u8);
+
+    // Default analog mapping: [1, 0, 3, 2, 0xFF, 0xFF]
+    assert!(settings_get_analog(0u8) == 1u8);
+    assert!(settings_get_analog(1u8) == 0u8);
+    assert!(settings_get_analog(2u8) == 3u8);
+    assert!(settings_get_analog(3u8) == 2u8);
+    assert!(settings_get_analog(4u8) == 0xFFu8);
+    assert!(settings_get_analog(5u8) == 0xFFu8);
+
+    // Save/load map round-trip
+    let mut buf: [u8; 70] = [0u8; 70];
+    critical {
+        settings_load_map_locked(&mut buf);
+    }
+    assert!(buf[0] == 0x20u8 && buf[48] == 0x80u8 && buf[64] == 1u8 && buf[69] == 0xFFu8);
+    buf[16] = 0xAAu8;
+    buf[18] = 3u8;
+    buf[64] = 5u8; // axis 1 with polarity inversion bit
+    critical {
+        settings_save_map_locked(&buf);
+    }
+    assert!(settings_get_digital_map1(4u8) == 0xAAu8);
+    assert!(settings_get_digital_rapid(4u8) == 3u8);
+    assert!(settings_get_analog(0u8) == 5u8);
+}
+
+#[test]
+fn test_settings_rapid_sync_sequences() {
+    settings_load_rapid_fire_preset();
+    // Initially all channels are ON (bit = 0x01, pattern bit 0 = 1).
+    for i in 0u8..8u8 {
+        assert!(settings_rapid_is_on(i));
+    }
+
+    // Channel 0 stays ON always; Channel 1 (pat=0x01, mask=0x03) alternates OFF/ON (period 2);
+    // Channel 7 (pat=0x0F, mask=0xFF) is ON for 4 ticks, OFF for 4 ticks (period 8).
+    let mut ch1_on_count: u8 = 0u8;
+    let mut ch7_on_count: u8 = 0u8;
+    for tick in 0u8..8u8 {
+        settings_rapid_sync();
+        assert!(settings_rapid_is_on(0u8));
+        if settings_rapid_is_on(1u8) {
+            ch1_on_count = ch1_on_count +% 1u8;
+        }
+        if settings_rapid_is_on(7u8) {
+            ch7_on_count = ch7_on_count +% 1u8;
+        }
+        // Check ch1 alternates: tick 0 -> bit=2 (off), tick 1 -> bit=1 (on), ...
+        let expect_ch1: bool = (tick & 1u8) == 1u8;
+        assert!(settings_rapid_is_on(1u8) == expect_ch1);
+    }
+    assert!(ch1_on_count == 4u8);
+    assert!(ch7_on_count == 4u8);
+}

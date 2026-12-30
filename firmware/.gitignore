@@ -1,3 +1,5 @@
 build
 moonshot.bin
 moonshot_proto1.bin
+sim_tests/target/
+sim_tests/Cargo.lock

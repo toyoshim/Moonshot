@@ -1,0 +1,537 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use board::*;
+use command::*;
+use controller::*;
+use gpio::*;
+use grove::*;
+use io::*;
+use led::*;
+use settings::*;
+use timer3::*;
+
+pub const MODE_NORMAL: u8 = 0u8; // Normal 2 buttons, or Capcom 6 buttons mode
+pub const MODE_CYBER: u8 = 1u8;  // Cyber Stick mode
+pub const MODE_SAFE: u8 = 2u8;   // Safe mode
+pub const MODE_MD: u8 = 3u8;     // Mega Drive 3B / 6B
+pub const MODE_LR: u8 = 4u8;     // Libble Rabble
+
+const MD_STATE_TIMEOUT: u16 = 2048u16;
+const MD_STATE_SHORT_TIMEOUT: u16 = 64u16;
+
+const CYBER_TIMEOUT: u16 = 150u16;
+const CYBER_MINIMUM: u16 = 10u16;
+const CYBER_SAFE_TIMEOUT: u16 = 0x7FFFu16;
+const CYBER_SAFE_MINIMUM: u16 = 0x7000u16;
+
+const TIMER3_PERIOD_MS: u16 = 1000u16;
+
+#[owned_by(Gpio)]
+#[space(Data)]
+static mut OUT: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8];
+#[owned_by(Gpio)]
+#[space(Data)]
+static mut MODE: u8 = MODE_NORMAL;
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut CYBER_TIMEOUT_CUR: u16 = CYBER_TIMEOUT;
+#[owned_by(Gpio)]
+#[space(XData)]
+static mut CYBER_MINIMUM_CUR: u16 = CYBER_MINIMUM;
+#[owned_by(Gpio)]
+#[space(Data)]
+static mut CYBER_SKIP: bool = false;
+
+#[space(XData)]
+static mut FRAME_TIMER: u16 = 0u16;
+#[space(XData)]
+static mut BUTTON_PRESSED: bool = false;
+
+pub(crate) fn atari_pack_normal_proto1(buttons: u16, out: &mut [u8]) {
+    let h: u8 = (buttons >> 8u16) as u8;
+    let l: u8 = (buttons & 0xFFu16) as u8;
+    let mut o0: u8 = (if (h & 0x20u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (h & 0x10u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (h & 0x08u8) != 0u8 { 0u8 } else { 0x04u8 })
+        | (if (h & 0x04u8) != 0u8 { 0u8 } else { 0x08u8 })
+        | (if (h & 0x02u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (h & 0x01u8) != 0u8 { 0u8 } else { 0x20u8 });
+    let o1: u8 = (if (h & 0x40u8) != 0u8 { 0u8 } else { 0x08u8 })
+        | (if (h & 0x80u8) != 0u8 { 0u8 } else { 0x20u8 })
+        | (if (l & 0x10u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (l & 0x20u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (l & 0x40u8) != 0u8 { 0u8 } else { 0x04u8 })
+        | (if (l & 0x80u8) != 0u8 { 0u8 } else { 0x10u8 });
+    if (h & 0x40u8) != 0u8 {
+        o0 = o0 & 0xFCu8; // SELECT == U + D
+    }
+    if (h & 0x80u8) != 0u8 {
+        o0 = o0 & 0xF3u8; // START == L + R
+    }
+    out[0] = o0;
+    out[1] = o1;
+}
+
+pub(crate) fn atari_pack_normal_ms2(buttons: u16, out: &mut [u8]) {
+    let h: u8 = (buttons >> 8u16) as u8;
+    let l: u8 = (buttons & 0xFFu16) as u8;
+    let mut o0: u8 = (if (h & 0x10u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (h & 0x20u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (h & 0x08u8) != 0u8 { 0u8 } else { 0x04u8 })
+        | (if (h & 0x04u8) != 0u8 { 0u8 } else { 0x08u8 })
+        | (if (h & 0x01u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (h & 0x02u8) != 0u8 { 0u8 } else { 0x20u8 });
+    let o1: u8 = (if (h & 0x40u8) != 0u8 { 0u8 } else { 0x40u8 })
+        | (if (h & 0x80u8) != 0u8 { 0u8 } else { 0x20u8 })
+        | (if (l & 0x40u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (l & 0x20u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (l & 0x80u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (l & 0x10u8) != 0u8 { 0u8 } else { 0x80u8 });
+    if (h & 0x40u8) != 0u8 {
+        o0 = o0 & 0xFCu8; // SELECT == U + D
+    }
+    if (h & 0x80u8) != 0u8 {
+        o0 = o0 & 0xF3u8; // START == L + R
+    }
+    out[0] = o0;
+    out[1] = o1;
+}
+
+pub(crate) fn atari_pack_cyber(
+    buttons: u16,
+    a0_u16: u16,
+    a1_u16: u16,
+    a2_u16: u16,
+    a3_u16: u16,
+    out: &mut [u8],
+) {
+    let d: u16 = buttons ^ 0xFFFFu16;
+    let d0: u8 = (d >> 8u16) as u8;
+    let d1: u8 = (d & 0xFFu16) as u8;
+    let a0: u8 = (a0_u16 >> 8u16) as u8;
+    let a1: u8 = (a1_u16 >> 8u16) as u8;
+    let a2: u8 = (a2_u16 >> 8u16) as u8;
+    let a3: u8 = (a3_u16 >> 8u16) as u8;
+
+    // A|A', B|B', C, D, E1, E2, START, SELECT
+    out[0] = ((d0 << 6u8) & ((d1 & 0x0Cu8) << 4u8)) | ((d1 & 0xF0u8) >> 2u8) | (d0 >> 6u8);
+    // Ch.0 high, Ch.1 high
+    out[1] = (a0 & 0xF0u8) | ((a1 & 0xF0u8) >> 4u8);
+    // Ch.2 high, Ch.3 high
+    out[2] = (a2 & 0xF0u8) | ((a3 & 0xF0u8) >> 4u8);
+    // Ch.0 low, Ch.1 low
+    out[3] = (a0 << 4u8) | (a1 & 0x0Fu8);
+    // Ch.2 low, Ch.3 low
+    out[4] = (a2 << 4u8) | (a3 & 0x0Fu8);
+    // A, B, A', B', -, -, -, -
+    out[5] = (d0 << 6u8) | ((d1 & 0x0Cu8) << 2u8) | 0x0Fu8;
+}
+
+pub(crate) fn atari_pack_md(buttons: u16, out: &mut [u8]) {
+    let h: u8 = (buttons >> 8u16) as u8;
+    let l: u8 = (buttons & 0xFFu16) as u8;
+    // D | U | Start | B1
+    out[0] = (if (h & 0x10u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (h & 0x20u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (h & 0x80u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (h & 0x02u8) != 0u8 { 0u8 } else { 0x20u8 });
+    // L | D | B2 | R | U | B3
+    out[1] = (if (h & 0x08u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (h & 0x10u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (h & 0x01u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (h & 0x04u8) != 0u8 { 0u8 } else { 0x40u8 })
+        | (if (h & 0x20u8) != 0u8 { 0u8 } else { 0x80u8 })
+        | (if (l & 0x80u8) != 0u8 { 0u8 } else { 0x20u8 });
+    // B2 | Select | B3 | B4 | B5 | B6
+    out[2] = (if (h & 0x01u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (h & 0x40u8) != 0u8 { 0u8 } else { 0x40u8 })
+        | (if (l & 0x80u8) != 0u8 { 0u8 } else { 0x20u8 })
+        | (if (l & 0x40u8) != 0u8 { 0u8 } else { 0x01u8 })
+        | (if (l & 0x20u8) != 0u8 { 0u8 } else { 0x02u8 })
+        | (if (l & 0x10u8) != 0u8 { 0u8 } else { 0x80u8 });
+}
+
+pub(crate) fn atari_pack_lr(buttons: u16, rx: u16, ry: u16, out: &mut [u8]) {
+    let b: u8 = (buttons >> 8u16) as u8;
+    // XX XX B1 B2 LR LL LU LD
+    out[0] = (0xC0u8
+        | ((b & 3u8) << 4u8)
+        | ((b & 4u8) << 1u8)
+        | ((b & 8u8) >> 1u8)
+        | ((b & 0x30u8) >> 4u8))
+        ^ 0xFFu8;
+    out[1] = (if (b & 0x02u8) != 0u8 { 0u8 } else { 0x10u8 })
+        | (if (b & 0x01u8) != 0u8 { 0u8 } else { 0x20u8 })
+        | (if rx > 0xA000u16 { 0u8 } else { 0x40u8 })
+        | (if ry < 0x6000u16 { 0u8 } else { 0x80u8 });
+    out[2] = (if rx < 0x6000u16 { 0u8 } else { 0x01u8 })
+        | (if ry > 0xA000u16 { 0u8 } else { 0x02u8 });
+}
+
+#[requires(di)]
+fn md_6b_handshake() {
+    if !board_com_is_high() {
+        return;
+    }
+    // First posedge already occurred; wait for negedge then second posedge.
+    if board_wait_com_low(MD_STATE_TIMEOUT) == 0u16 {
+        return;
+    }
+    if board_wait_com_high(MD_STATE_TIMEOUT) == 0u16 {
+        return;
+    }
+    // Second posedge: prepare special low cycle where bits 3:0 go low.
+    io_out(P2, OUT[0] & 0xF0u8);
+    if board_wait_com_low(MD_STATE_TIMEOUT) == 0u16 {
+        return;
+    }
+    // Prepare next high cycle for X, Y, Z, and Mode.
+    io_out(P3, OUT[2]);
+    io_out(P4_OUT, OUT[2]);
+    if board_wait_com_high(MD_STATE_TIMEOUT) == 0u16 {
+        return;
+    }
+    // Prepare next low cycle, the final state.
+    io_out(P2, OUT[0]);
+    let _rem: u16 = board_wait_com_low(MD_STATE_SHORT_TIMEOUT);
+}
+
+#[requires(di)]
+pub(crate) fn atari_gpio_int() {
+    if !BOARD_IS_PROTO1 && MODE == MODE_MD {
+        md_6b_handshake();
+        // Reset for initial idle state regardless of completion or timeout.
+        io_out(P2, OUT[0]);
+        io_out(P3, OUT[1]);
+        io_out(P4_OUT, OUT[1]);
+        return;
+    }
+
+    if MODE != MODE_CYBER && MODE != MODE_SAFE {
+        return;
+    }
+
+    // Do not bail out on GPIO_COM==HIGH initially unless CYBER_SKIP is set,
+    // because titles like Star Cruiser only pull REQ low for ~2 us on 10 MHz X68000.
+    if board_com_is_high() && CYBER_SKIP {
+        CYBER_SKIP = false;
+        return;
+    }
+
+    let timeout: u16 = CYBER_TIMEOUT_CUR;
+    let rem: u16 = board_wait_com_high(timeout);
+    let mut count: u16 = timeout -% rem;
+
+    if rem == 0u16 {
+        // Disable GPIO interrupt once to permit timer interrupts when REQ is stuck low.
+        io_bit_out(IE_EX, IE_GPIO_BIT, false);
+        count = CYBER_MINIMUM_CUR;
+    } else {
+        if count < CYBER_MINIMUM_CUR {
+            count = CYBER_MINIMUM_CUR;
+        }
+        for _n in 0u8..5u8 {
+            board_atari_wait(count);
+        }
+    }
+
+    let count2: u16 = count << 1u16;
+    let mut command: u16 = 0u16;
+    for n in 0u8..6u8 {
+        let byte_val: u8 = OUT[n as u16];
+
+        command = command << 1u16;
+        if board_com_is_high() {
+            command = command | 1u16;
+        }
+        board_set_low_cycle_signals(byte_val >> 4u8);
+        board_atari_wait(count);
+        board_set_ready();
+        board_atari_wait(count2);
+        board_reset_ready();
+
+        command = command << 1u16;
+        if board_com_is_high() {
+            command = command | 1u16;
+        }
+        board_set_high_cycle_signals(byte_val & 0x0Fu8);
+        board_atari_wait(count);
+        board_set_ready();
+        board_atari_wait(count2);
+        board_reset_ready();
+    }
+
+    if (command >> 8u16) == 0x000Au16 {
+        CYBER_SKIP = true;
+        let mut data: u8 = (command & 0xFFu16) as u8;
+        let mut result: [u8; 4] = [0u8; 4];
+        while command_in_transaction() || data != 0xFFu8 {
+            command_execute(data, &mut result);
+            for n in 0u8..4u8 {
+                let rbyte: u8 = result[n as u16];
+
+                data = data << 1u8;
+                if board_com_is_high() {
+                    data = data | 1u8;
+                }
+                board_set_low_cycle_signals(rbyte >> 4u8);
+                board_atari_wait(count);
+                board_set_ready();
+                board_atari_wait(count2);
+                board_reset_ready();
+
+                data = data << 1u8;
+                if board_com_is_high() {
+                    data = data | 1u8;
+                }
+                board_set_high_cycle_signals(rbyte & 0x0Fu8);
+                board_atari_wait(count);
+                board_set_ready();
+                board_atari_wait(count2);
+                board_reset_ready();
+            }
+        }
+    }
+
+    board_atari_wait(count);
+    board_set_low_cycle_signals(0x0Fu8);
+}
+
+pub(crate) fn atari_init() {
+    pin_mode(4u8, 6u8, PinMode::InputPullup);
+    pin_mode(2u8, 0u8, PinMode::Output);
+    pin_mode(2u8, 1u8, PinMode::Output);
+    pin_mode(2u8, 2u8, PinMode::Output);
+    pin_mode(2u8, 3u8, PinMode::Output);
+    pin_mode(2u8, 4u8, PinMode::Output);
+    pin_mode(2u8, 5u8, PinMode::Output);
+    digital_write(2u8, 0u8, Level::High);
+    digital_write(2u8, 1u8, Level::High);
+    digital_write(2u8, 2u8, Level::High);
+    digital_write(2u8, 3u8, Level::High);
+    digital_write(2u8, 4u8, Level::High);
+    digital_write(2u8, 5u8, Level::High);
+
+    board_init_pins();
+
+    FRAME_TIMER = timer3_tick_msec();
+
+    grove_init();
+
+    atari_set_mode(settings_load_mode());
+}
+
+pub(crate) fn atari_set_mode(new_mode: u8) {
+    let clamped: u8 = if new_mode > BOARD_MODE_LAST {
+        MODE_NORMAL
+    } else {
+        new_mode
+    };
+    critical {
+        MODE = clamped;
+    }
+    match clamped {
+        MODE_NORMAL => {
+            led_mode(LedMode::On);
+            grove_update_interrupt(0u8);
+        }
+        MODE_CYBER => {
+            led_mode(LedMode::FastBlink);
+            critical {
+                CYBER_TIMEOUT_CUR = CYBER_TIMEOUT;
+                CYBER_MINIMUM_CUR = CYBER_MINIMUM;
+            }
+            board_set_low_cycle_signals(0x0Fu8);
+            board_reset_ready();
+            board_prepare_cyber_mode();
+            grove_update_interrupt(BOARD_CYBER_IE);
+        }
+        MODE_SAFE => {
+            led_mode(LedMode::Blink);
+            critical {
+                CYBER_TIMEOUT_CUR = CYBER_SAFE_TIMEOUT;
+                CYBER_MINIMUM_CUR = CYBER_SAFE_MINIMUM;
+            }
+            board_set_low_cycle_signals(0x0Fu8);
+            board_reset_ready();
+            board_prepare_cyber_mode();
+            grove_update_interrupt(BOARD_CYBER_IE);
+        }
+        MODE_MD => {
+            led_mode(LedMode::BlinkTwice);
+            grove_update_interrupt(B_IE_P5_7_HI);
+        }
+        MODE_LR => {
+            led_mode(LedMode::BlinkThreeTimes);
+            grove_update_interrupt(0u8);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn atari_get_mode() -> u8 {
+    critical {
+        MODE
+    }
+}
+
+fn wait_mode_button_hold_1s(start_ms: u16) -> bool {
+    let mut prev_ms: u16 = start_ms;
+    let mut elapsed: u16 = 0u16;
+    while elapsed < 1000u16 {
+        if digital_read(4u8, 6u8) == Level::High {
+            return false;
+        }
+        let now: u16 = timer3_tick_msec();
+        if now != prev_ms {
+            let delta: u16 = if now >= prev_ms {
+                now -% prev_ms
+            } else {
+                (TIMER3_PERIOD_MS -% prev_ms) +% now
+            };
+            elapsed = elapsed +% delta;
+            prev_ms = now;
+        }
+    }
+    true
+}
+
+pub(crate) fn atari_poll() {
+    // Drain any deferred flash commit or mode switch requested from Gpio ISR.
+    if command_take_pending_commit() {
+        let _ok: bool = settings_commit();
+    }
+    let mut pending_mode: u8 = 0u8;
+    if command_take_pending_mode(&mut pending_mode) {
+        atari_set_mode(pending_mode);
+    }
+
+    let cur_mode: u8 = critical { MODE };
+    let mut tmp: [u8; 6] = [0u8; 6];
+
+    if cur_mode == MODE_NORMAL {
+        let buttons: u16 = controller_digital(0u8);
+        if BOARD_IS_PROTO1 {
+            atari_pack_normal_proto1(buttons, &mut tmp);
+        } else {
+            atari_pack_normal_ms2(buttons, &mut tmp);
+        }
+        critical {
+            OUT[0] = tmp[0];
+            OUT[1] = tmp[1];
+        }
+        board_output_normal(tmp[0], tmp[1]);
+    } else if cur_mode == MODE_CYBER || cur_mode == MODE_SAFE {
+        let buttons: u16 = controller_digital(0u8);
+        let a0: u16 = controller_analog(0u8, 0u8);
+        let a1: u16 = controller_analog(0u8, 1u8);
+        let a2: u16 = controller_analog(0u8, 2u8);
+        let a3: u16 = controller_analog(0u8, 3u8);
+        atari_pack_cyber(buttons, a0, a1, a2, a3, &mut tmp);
+        critical {
+            for i in 0u16..6u16 {
+                OUT[i] = tmp[i];
+            }
+        }
+    } else if !BOARD_IS_PROTO1 && cur_mode == MODE_MD {
+        let buttons: u16 = controller_digital(0u8);
+        atari_pack_md(buttons, &mut tmp);
+        critical {
+            OUT[0] = tmp[0];
+            OUT[1] = tmp[1];
+            OUT[2] = tmp[2];
+        }
+        io_out(P2, tmp[0]);
+        io_out(P3, tmp[1]);
+        io_out(P4_OUT, tmp[1]);
+    } else if !BOARD_IS_PROTO1 && cur_mode == MODE_LR {
+        let buttons: u16 = controller_digital(0u8);
+        let rx: u16 = controller_analog(0u8, 3u8);
+        let ry: u16 = controller_analog(0u8, 2u8);
+        atari_pack_lr(buttons, rx, ry, &mut tmp);
+        io_out(P2, tmp[0]);
+        io_out(P3, tmp[1]);
+        io_out(P4_OUT, tmp[2]);
+    }
+
+    if cur_mode != MODE_NORMAL {
+        // Re-enable GPIO interrupt after CyberStick timeout disable.
+        io_bit_out(IE_EX, IE_GPIO_BIT, true);
+    }
+
+    if timer3_tick_msec_between(FRAME_TIMER, FRAME_TIMER +% 16u16) {
+        return;
+    }
+    FRAME_TIMER = timer3_tick_msec();
+    settings_rapid_sync();
+
+    let current_button_pressed: bool = digital_read(4u8, 6u8) == Level::Low;
+    if !BUTTON_PRESSED && current_button_pressed {
+        let mut new_mode: u8 = cur_mode +% 1u8;
+        let held_1s: bool = wait_mode_button_hold_1s(FRAME_TIMER);
+        // To enter safe mode, the button must be pressed for 1 second.
+        if new_mode == MODE_SAFE && !held_1s {
+            new_mode = new_mode +% 1u8;
+        }
+        if new_mode > BOARD_MODE_LAST {
+            new_mode = MODE_NORMAL;
+        }
+        atari_set_mode(new_mode);
+        settings_commit_mode(new_mode);
+        FRAME_TIMER = timer3_tick_msec();
+    }
+    BUTTON_PRESSED = current_button_pressed;
+}
+
+#[test]
+fn test_atari_pack_all_modes() {
+    let mut out: [u8; 6] = [0u8; 6];
+
+    // 1. Normal MS2: neutral -> all 6 output bits HIGH (0x3F), P3/P4 bits HIGH (0xF3)
+    atari_pack_normal_ms2(0x0000u16, &mut out);
+    assert!(out[0] == 0x3Fu8 && out[1] == 0xF3u8);
+    // Up (0x2000) -> P2.1 low (0x3D); B1 (0x0200) -> P2.5 low (0x1F)
+    atari_pack_normal_ms2(0x2200u16, &mut out);
+    assert!(out[0] == 0x1Du8 && out[1] == 0xF3u8);
+    // Select (0x4000) pulls U+D low (out[0] &= 0xFC) and P3.6 low
+    atari_pack_normal_ms2(0x4000u16, &mut out);
+    assert!(out[0] == 0x3Cu8 && out[1] == 0xB3u8);
+    // Start (0x8000) pulls L+R low (out[0] &= 0xF3) and P3.5 low
+    atari_pack_normal_ms2(0x8000u16, &mut out);
+    assert!(out[0] == 0x33u8 && out[1] == 0xD3u8);
+
+    // 2. Normal PROTO1: Up (0x2000) -> P2.0 low (0x3E), Down (0x1000) -> P2.1 low (0x3D)
+    atari_pack_normal_proto1(0x2000u16, &mut out);
+    assert!(out[0] == 0x3Eu8 && out[1] == 0x3Fu8);
+
+    // 3. Cyber Stick: neutral buttons=0, analogs=0x8000,0x4000,0xAB00,0xCD00
+    atari_pack_cyber(0x0000u16, 0x8000u16, 0x4000u16, 0xAB00u16, 0xCD00u16, &mut out);
+    assert!(out[0] == 0xFFu8);
+    assert!(out[1] == 0x84u8); // a0 hi=8, a1 hi=4
+    assert!(out[2] == 0xACu8); // a2 hi=A, a3 hi=C
+    assert!(out[3] == 0x00u8); // a0 lo=0, a1 lo=0
+    assert!(out[4] == 0xBDu8); // a2 lo=B, a3 lo=D
+    assert!(out[5] == 0xFFu8);
+    // Press A (B1=0x0200 -> d0 bit1=0 -> out[0] bit7=0, out[5] bit7=0)
+    // and A' (L2=0x0008 -> d1 bit3=0 -> out[0] bit7=0, out[5] bit5=0)
+    // and Select (0x4000 -> d0 bit6=0 -> out[0] bit0=0)
+    atari_pack_cyber(0x4208u16, 0x0000u16, 0x0000u16, 0x0000u16, 0x0000u16, &mut out);
+    assert!(out[0] == 0x7Eu8);
+    assert!(out[5] == 0x5Fu8);
+
+    // 4. Mega Drive 3B/6B: neutral -> out[0]=0x33, out[1]=0xF3, out[2]=0xF3
+    atari_pack_md(0x0000u16, &mut out);
+    assert!(out[0] == 0x33u8 && out[1] == 0xF3u8 && out[2] == 0xF3u8);
+    // Press Start (0x8000) + B3/C (0x0080) + B6/Z (0x0010)
+    atari_pack_md(0x8090u16, &mut out);
+    assert!(out[0] == 0x23u8 && out[1] == 0xD3u8 && out[2] == 0x53u8);
+
+    // 5. Libble Rabble: neutral -> P2=0x3F, P3=0xF0, P4_OUT=0x03
+    atari_pack_lr(0x0000u16, 0x8000u16, 0x8000u16, &mut out);
+    assert!(out[0] == 0x3Fu8 && out[1] == 0xF0u8 && out[2] == 0x03u8);
+    // Left stick Up (0x2000 -> P2.1=0), Right stick Right (rx=0xC000 -> P3.6=0) + Down (ry=0xC000 -> P4.1=0)
+    atari_pack_lr(0x2000u16, 0xC000u16, 0xC000u16, &mut out);
+    assert!(out[0] == 0x3Du8 && out[1] == 0xB0u8 && out[2] == 0x01u8);
+}

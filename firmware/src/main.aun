@@ -1,0 +1,115 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use atari::*;
+use cdc_device::*;
+use ch559::*;
+use command::*;
+use controller::*;
+use gpio::*;
+use hid::*;
+use hid_types::*;
+use led::*;
+use serial::*;
+use settings::*;
+use timer3::*;
+use usb_device::*;
+use usb_host::*;
+use version::*;
+
+#[space(XData)]
+static mut CDC_RX_BUF: [u8; 64] = [0u8; 64];
+#[space(XData)]
+static mut CDC_TX_BUF: [u8; 4] = [0u8; 4];
+
+fn handle_cdc_commands() {
+    let n: u8 = cdc_device_recv(&mut CDC_RX_BUF);
+    for i in 0u8..n {
+        let cmd: u8 = CDC_RX_BUF[i as u16];
+        critical {
+            command_execute(cmd, &mut CDC_TX_BUF);
+        }
+        if command_take_pending_commit() {
+            let _ok: bool = settings_commit();
+        }
+        let mut new_mode: u8 = 0u8;
+        if command_take_pending_mode(&mut new_mode) {
+            atari_set_mode(new_mode);
+        }
+        cdc_device_send(&CDC_TX_BUF, 4u8);
+    }
+}
+
+pub fn main() {
+    let mut device_mode: bool = false;
+
+    ch559_initialize();
+    timer3_tick_init();
+
+    cdc_device_init(
+        0x0483u16,
+        0x16C0u16,
+        0x0100u16,
+        "Mellow PCB - mellow.twintail.org",
+        "Moonshot",
+        &VERSION_STRING,
+    );
+
+    led_init(1u8, 5u8, Level::Low);
+    led_mode(LedMode::On);
+
+    settings_init();
+    atari_init();
+
+    serial_print("\nMP14-Moonshot ver ");
+    serial_print(&VERSION_STRING);
+    serial_print(" - ");
+
+    while timer3_tick_raw() < 0x3000u16 {
+        let dev_state: UsbDeviceState = usb_device_state();
+        led_poll();
+        if dev_state != UsbDeviceState::Idle {
+            device_mode = true;
+            break;
+        }
+    }
+
+    if device_mode {
+        serial_println("CDC mode");
+        led_mode(LedMode::FasterBlink);
+        loop {
+            led_poll();
+            handle_cdc_commands();
+        }
+    }
+
+    serial_println("HOST mode");
+
+    hid_init(USE_HUB0 | USE_HUB1);
+    usb_host_reset();
+
+    let mut ev: HidEvent = HidEvent { .. };
+    loop {
+        if hid_poll_event(&mut ev) {
+            match ev.kind {
+                HidEventKind::Detected => {
+                    led_oneshot(LedShot::PulseOnce);
+                }
+                HidEventKind::Disconnected => {
+                    controller_reset(ev.hub);
+                }
+                HidEventKind::Report => {
+                    if ev.hub == 0u8 {
+                        controller_update(0u8, &HID_INFO_0, &UH_BUF, ev.size);
+                    } else {
+                        controller_update(1u8, &HID_INFO_1, &UH_BUF, ev.size);
+                    }
+                }
+                _ => {}
+            }
+        }
+        led_poll();
+        atari_poll();
+    }
+}

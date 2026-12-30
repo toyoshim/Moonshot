@@ -1,0 +1,154 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use atari::*;
+use controller::*;
+use i2c::*;
+
+const PHASE_IDLE: u8 = 0u8;
+const PHASE_REG: u8 = 1u8;
+const PHASE_VALUE: u8 = 2u8;
+const PHASE_FACES: u8 = 3u8;
+
+const ADDR_MOONSHOT: u8 = 0x58u8;
+const ADDR_FACES: u8 = 0x08u8;
+const GROVE_EXCLUSIVE_RAW: u16 = 16000u16; // 1 sec @ 16 kHz Timer3
+
+#[owned_by(Gpio)]
+#[space(Data)]
+static mut GROVE_PHASE: u8 = PHASE_IDLE;
+#[owned_by(Gpio)]
+#[space(Data)]
+static mut GROVE_REG: u8 = 0u8;
+
+// Reg. | Value
+// -----+-----------------
+// 0x00 | P1 DIGITAL 0
+// 0x01 | P1 DIGITAL 1
+// 0x02 | P1 ANALOG 0 HIGH
+// 0x03 | P1 ANALOG 0 LOW
+// 0x04 | P1 ANALOG 1 HIGH
+// 0x05 | P1 ANALOG 1 LOW
+// 0x06 | P1 ANALOG 2 HIGH
+// 0x07 | P1 ANALOG 2 LOW
+// 0x08 | P1 ANALOG 3 HIGH
+// 0x09 | P1 ANALOG 3 LOW
+// 0x0a | P1 ANALOG 4 HIGH
+// 0x0b | P1 ANALOG 4 LOW
+// 0x0c | P1 ANALOG 5 HIGH
+// 0x0d | P1 ANALOG 5 LOW
+
+fn grove_pack_faces(digital: u16) -> u8 {
+    let mut v: u8 = 0xFFu8;
+    if (digital & 0x8000u16) != 0u16 {
+        v = v & 0x7Fu8;
+    }
+    if (digital & 0x4000u16) != 0u16 {
+        v = v & 0xBFu8;
+    }
+    if (digital & 0x2000u16) != 0u16 {
+        v = v & 0xFEu8;
+    }
+    if (digital & 0x1000u16) != 0u16 {
+        v = v & 0xFDu8;
+    }
+    if (digital & 0x0800u16) != 0u16 {
+        v = v & 0xFBu8;
+    }
+    if (digital & 0x0400u16) != 0u16 {
+        v = v & 0xF7u8;
+    }
+    if (digital & 0x0200u16) != 0u16 {
+        v = v & 0xEFu8;
+    }
+    if (digital & 0x0100u16) != 0u16 {
+        v = v & 0xDFu8;
+    }
+    v
+}
+
+#[override(i2c_gpio_user_isr)]
+#[requires(di)]
+fn grove_gpio_user_isr() {
+    atari_gpio_int();
+}
+
+#[override(i2c_dev_on_start)]
+#[requires(di)]
+fn grove_i2c_start(address: u8, _dir: I2cDir) -> bool {
+    if address != ADDR_MOONSHOT && address != ADDR_FACES {
+        return false;
+    }
+    GROVE_PHASE = if address == ADDR_FACES { PHASE_FACES } else { PHASE_REG };
+    true
+}
+
+#[override(i2c_dev_on_write)]
+#[requires(di)]
+fn grove_i2c_write(data: u8) -> bool {
+    if GROVE_PHASE == PHASE_REG {
+        GROVE_REG = data;
+        GROVE_PHASE = PHASE_VALUE;
+        return true;
+    }
+    if GROVE_PHASE == PHASE_FACES {
+        return true;
+    }
+    false
+}
+
+#[override(i2c_dev_on_read)]
+#[requires(di)]
+fn grove_i2c_read(data: &mut u8) -> bool {
+    if GROVE_PHASE == PHASE_IDLE {
+        return false;
+    }
+    if GROVE_PHASE == PHASE_FACES {
+        *data = grove_pack_faces(controller_digital_locked(0u8));
+        return true;
+    }
+    let reg: u8 = GROVE_REG;
+    let val: u8 = match reg {
+        0x00u8 => (controller_raw_digital_locked(0u8) >> 8u16) as u8,
+        0x01u8 => (controller_raw_digital_locked(0u8) & 0xFFu16) as u8,
+        0x02u8 => (controller_raw_analog_locked(0u8, 0u8) >> 8u16) as u8,
+        0x03u8 => (controller_raw_analog_locked(0u8, 0u8) & 0xFFu16) as u8,
+        0x04u8 => (controller_raw_analog_locked(0u8, 1u8) >> 8u16) as u8,
+        0x05u8 => (controller_raw_analog_locked(0u8, 1u8) & 0xFFu16) as u8,
+        0x06u8 => (controller_raw_analog_locked(0u8, 2u8) >> 8u16) as u8,
+        0x07u8 => (controller_raw_analog_locked(0u8, 2u8) & 0xFFu16) as u8,
+        0x08u8 => (controller_raw_analog_locked(0u8, 3u8) >> 8u16) as u8,
+        0x09u8 => (controller_raw_analog_locked(0u8, 3u8) & 0xFFu16) as u8,
+        0x0Au8 => (controller_raw_analog_locked(0u8, 4u8) >> 8u16) as u8,
+        0x0Bu8 => (controller_raw_analog_locked(0u8, 4u8) & 0xFFu16) as u8,
+        0x0Cu8 => (controller_raw_analog_locked(0u8, 5u8) >> 8u16) as u8,
+        0x0Du8 => (controller_raw_analog_locked(0u8, 5u8) & 0xFFu16) as u8,
+        _ => 0u8,
+    };
+    *data = val;
+    GROVE_REG = reg +% 1u8;
+    true
+}
+
+#[override(i2c_dev_on_end)]
+#[requires(di)]
+fn grove_i2c_end() {}
+
+pub(crate) fn grove_init() {
+    let _ok: bool = i2c_init_device(I2cSda::P0_2, 0u8, 0xFFu8);
+    i2c_device_set_exclusive_raw(GROVE_EXCLUSIVE_RAW);
+}
+
+pub(crate) fn grove_update_interrupt(ie: u8) {
+    i2c_update_interrupt(ie);
+}
+
+#[test]
+fn test_grove_faces_and_register_protocol() {
+    assert!(grove_pack_faces(0x0000u16) == 0xFFu8);
+    // Start (0x8000->bit7=0), Up (0x2000->bit0=0), B1 (0x0200->bit4=0)
+    assert!(grove_pack_faces(0xA200u16) == 0x6Eu8);
+    // All 8 upper bits pressed -> 0x00
+    assert!(grove_pack_faces(0xFF00u16) == 0x00u8);
+}
