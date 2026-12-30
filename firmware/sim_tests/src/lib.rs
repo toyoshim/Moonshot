@@ -278,6 +278,9 @@ pub fn main() {
     // =========================================================================
     // 2. Full Firmware Boot (HOST mode) & ROM Size Budget (< 0xEC00)
     // =========================================================================
+    // TODO(https://github.com/toyoshim-i/aun/issues/1035): Full firmware and
+    // ISR simulation tests below compile with `release = true` because --debug
+    // disables #[inline(always)] inlining and triggers false reentrancy errors.
 
     #[test]
     fn full_firmware_boots_into_host_mode_and_fits_flash_budget() {

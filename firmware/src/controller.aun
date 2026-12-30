@@ -224,6 +224,11 @@ pub(crate) fn controller_analog(player: u8, index: u8) -> u16 {
     ANALOG[analog_slot(player, index)]
 }
 
+// TODO(https://github.com/toyoshim-i/aun/issues/1036): Separate #[requires(di)]
+// *_locked accessors avoid calling critical { ... } helpers from Gpio ISR or
+// outer critical blocks (which would silently emit setb EA).
+// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) so
+// ISR-only accessors are not forced into main_roots by aun-mcs51.
 #[requires(di)]
 #[inline(always)]
 pub(crate) fn controller_digital_locked(player: u8) -> u16 {

@@ -154,6 +154,8 @@ pub unsafe fn asm_moonshot_wait_com_low() {
     );
 }
 
+// TODO(https://github.com/toyoshim-i/aun/issues/1034): Board helpers are
+// pub(crate) instead of pub so ISR-only functions are not added to main_roots.
 #[inline(always)]
 pub(crate) fn board_atari_wait(count: u16) {
     unsafe { moonshot_atari_wait(count); }

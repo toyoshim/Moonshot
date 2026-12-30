@@ -1,4 +1,7 @@
 AUN      ?= ./chlib/third_party/aun/target/release/aun
+# TODO(https://github.com/toyoshim-i/aun/issues/1035): Full firmware requires
+# --release because --debug disables #[inline(always)] inlining and fails
+# mcs51 reentrancy checks on command_execute helpers.
 AUNFLAGS ?= --release
 OUT_DIR  ?= build
 TARGET   = moonshot

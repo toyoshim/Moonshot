@@ -34,6 +34,9 @@ static mut OUT: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8];
 #[owned_by(Gpio)]
 #[space(Data)]
 static mut MODE: u8 = MODE_NORMAL;
+// TODO(https://github.com/toyoshim-i/aun/issues/1032): Also tracked by #1033 —
+// small scalar globals are placed in XData to avoid Data/IData→XData frame
+// spills (2x-3x ROM blowup) and the 256 B xdata_frame_cursor ceiling.
 #[owned_by(Gpio)]
 #[space(XData)]
 static mut CYBER_TIMEOUT_CUR: u16 = CYBER_TIMEOUT;
@@ -198,6 +201,8 @@ fn md_6b_handshake() {
     let _rem: u16 = board_wait_com_low(MD_STATE_SHORT_TIMEOUT);
 }
 
+// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) instead
+// of pub so aun-mcs51 does not add this ISR-only function to main_roots.
 #[requires(di)]
 pub(crate) fn atari_gpio_int() {
     if !BOARD_IS_PROTO1 && MODE == MODE_MD {

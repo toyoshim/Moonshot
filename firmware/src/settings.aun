@@ -162,6 +162,11 @@ pub(crate) fn settings_get_analog(idx: u8) -> u8 {
     }
 }
 
+// TODO(https://github.com/toyoshim-i/aun/issues/1036): Separate #[requires(di)]
+// *_locked accessors avoid emitting setb EA when called from command_execute
+// inside Gpio ISR or an outer critical block.
+// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) so
+// ISR-called accessors are not forced into main_roots by aun-mcs51.
 #[requires(di)]
 #[inline(always)]
 pub(crate) fn settings_load_map_locked(dst: &mut [u8]) {

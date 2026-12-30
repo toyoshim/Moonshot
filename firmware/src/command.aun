@@ -32,6 +32,9 @@ const SPACE_SCRATCH_MEMORY: u8 = 0u8;
 #[owned_by(Gpio)]
 #[space(XData)]
 static mut SCRATCH_MEMORY: [u8; 256] = [0u8; 256];
+// TODO(https://github.com/toyoshim-i/aun/issues/1032): Also tracked by #1033 —
+// small command state scalars are kept in XData to avoid Data/IData→XData
+// frame spills and the 256 B xdata_frame_cursor ceiling.
 #[owned_by(Gpio)]
 #[space(XData)]
 static mut OPERATING_PLAYER: u8 = 0u8;
@@ -162,6 +165,12 @@ fn run_transaction(data: u8, result: &mut [u8]) -> bool {
     true
 }
 
+// TODO(https://github.com/toyoshim-i/aun/issues/1035): --debug disables
+// #[inline(always)] inlining, breaking mcs51 reentrancy checks on the
+// #[inline(always)] helpers called below; build with --release until fixed.
+// TODO(https://github.com/toyoshim-i/aun/issues/1036): Uses #[requires(di)]
+// instead of internal critical { ... } because calling a critical-emitting
+// helper from an ISR or outer critical block silently re-enables EA.
 #[requires(di)]
 #[reentrant]
 pub(crate) fn command_execute(cmd: u8, result: &mut [u8]) {
