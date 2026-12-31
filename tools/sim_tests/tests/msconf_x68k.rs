@@ -783,3 +783,87 @@ fn test_relocation_at_multiple_load_bases() {
         assert!(stdout.contains("Quit"));
     }
 }
+
+fn extract_byte_string_literals(src: &str) -> Vec<Vec<u8>> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        // Skip line comments
+        if bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'b' && bytes[i + 1] == b'"' {
+            i += 2;
+            let mut lit = Vec::new();
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                    match bytes[i] {
+                        b'r' => {
+                            lit.push(b'\r');
+                            i += 1;
+                        }
+                        b'n' => {
+                            lit.push(b'\n');
+                            i += 1;
+                        }
+                        b'"' => {
+                            lit.push(b'"');
+                            i += 1;
+                        }
+                        b'\\' => {
+                            lit.push(b'\\');
+                            i += 1;
+                        }
+                        b'x' => {
+                            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
+                            lit.push(u8::from_str_radix(hex, 16).unwrap());
+                            i += 3;
+                        }
+                        other => panic!("unexpected escape \\{}", other as char),
+                    }
+                } else {
+                    lit.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            i += 1; // closing '"'
+            out.push(lit);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn test_x68k_cp932_resources_match_utf8_resources_exactly() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let utf8_src = std::fs::read_to_string(manifest_dir.join("../src/platform/utf8/ui_res.aun"))
+        .expect("read utf8/ui_res.aun");
+    let x68k_src = std::fs::read_to_string(manifest_dir.join("../src/platform/x68k/ui_res.aun"))
+        .expect("read x68k/ui_res.aun");
+
+    let utf8_lits = extract_byte_string_literals(&utf8_src);
+    let x68k_lits = extract_byte_string_literals(&x68k_src);
+    assert_eq!(
+        utf8_lits.len(),
+        x68k_lits.len(),
+        "resource literal count mismatch between utf8 and x68k ui_res.aun"
+    );
+    assert!(utf8_lits.len() >= 35, "expected all UI resource literals");
+
+    for (idx, (u_bytes, x_bytes)) in utf8_lits.iter().zip(x68k_lits.iter()).enumerate() {
+        let u_str = std::str::from_utf8(u_bytes).unwrap();
+        let expected_crlf = u_str.replace('\n', "\r\n");
+        let decoded_x = decode_msconf_cp932(x_bytes);
+        assert_eq!(
+            decoded_x, expected_crlf,
+            "UI resource literal #{idx} mismatch between utf8 and x68k"
+        );
+    }
+}

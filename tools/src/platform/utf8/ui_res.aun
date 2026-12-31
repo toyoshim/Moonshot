@@ -1,0 +1,114 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Pre-encoded UTF-8 + LF UI string resources for WebAssembly and host test builds.
+// NOTE: Uses byte string literals (b"...") because Aun's lex_string() currently
+// widens raw UTF-8 bytes via `other as char`.
+
+#[inline(always)]
+pub fn ui_nl() -> &const [u8] {
+    b"\n"
+}
+
+#[inline(always)]
+pub fn ui_glyph(active: bool) -> &const [u8] {
+    if active {
+        b"●"
+    } else {
+        b"○"
+    }
+}
+
+pub fn ui_label_mapper(kind: u8) -> &const [u8] {
+    match kind {
+        0u8 => b"Legacy>│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              ",
+        1u8 => b"Std2B >│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              ",
+        2u8 => b"Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2",
+        3u8 => b"MagPad>│ ↑ ↓ ← → │       │ Ａ Ｂ Ｃ │ Ｄ Ｌ Ｒ │       │              ",
+        4u8 => b" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              ",
+        _   => b" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              ",
+    }
+}
+
+pub fn ui_label_moonshot(kind: u8) -> &const [u8] {
+    match kind {
+        0u8 => ui_label_mapper(2u8),
+        1u8 => ui_label_mapper(4u8),
+        2u8 => ui_label_mapper(5u8),
+        _   => b"NORMAL>│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ    │          │       │              ",
+    }
+}
+
+#[inline(always)]
+pub fn ui_border_top() -> &const [u8] {
+    b"┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+}
+
+#[inline(always)]
+pub fn ui_row_header() -> &const [u8] {
+    b"┃<      >│             │       │          │          │       │               ┃"
+}
+
+#[inline(always)]
+pub fn ui_row_output() -> &const [u8] {
+    b"┃[OUTPUT]│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │   00 00 00 00 ┃"
+}
+
+#[inline(always)]
+pub fn ui_border_mid() -> &const [u8] {
+    b"┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫"
+}
+
+#[inline(always)]
+pub fn ui_row_input() -> &const [u8] {
+    b"┃[INPUT] │                   Layout Map Matrix                   │   RAPID FIRE  ┃"
+}
+
+pub fn ui_digital_prefix(row: u8) -> &const [u8] {
+    match row {
+        0u8  => b"┃  ↑  ○",
+        1u8  => b"┃  ↓  ○",
+        2u8  => b"┃  ←  ○",
+        3u8  => b"┃  →  ○",
+        4u8  => b"┃ Dig1 ○",
+        5u8  => b"┃ Dig2 ○",
+        6u8  => b"┃ Dig3 ○",
+        7u8  => b"┃ Dig4 ○",
+        8u8  => b"┃ Dig5 ○",
+        9u8  => b"┃ Dig6 ○",
+        10u8 => b"┃ Dig7 ○",
+        11u8 => b"┃ Dig8 ○",
+        12u8 => b"┃ Dig9 ○",
+        13u8 => b"┃ DigA ○",
+        14u8 => b"┃ DigB ○",
+        _    => b"┃ DigC ○",
+    }
+}
+
+#[inline(always)]
+pub fn ui_digital_tail() -> &const [u8] {
+    b"│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │       OFF     ┃\n"
+}
+
+pub fn ui_row_ana(row: u8, mapper_mode: bool) -> &const [u8] {
+    match row {
+        0u8 => b"┃ Ana1 00│                                                       │ + ○ ○ ○ ○ ┃",
+        1u8 => {
+            if mapper_mode {
+                b"┃ Ana2 00│ L: Layout Mode (Legacy/Std2B/Cyber/Mag.Pad/CPSF/MD6B) │ + ○ ○ ○ ○ ┃"
+            } else {
+                b"┃ Ana2 00│ L: Label Switch (Cyber/CPSF/MD6B)                     │ + ○ ○ ○ ○ ┃"
+            }
+        }
+        2u8 => b"┃ Ana3 00│ S: Save to Device                                     │ + ○ ○ ○ ○ ┃",
+        3u8 => b"┃ Ana4 00│ Q: Quit                                               │ + ○ ○ ○ ○ ┃",
+        4u8 => b"┃ Ana5 00│                             MsConfig Version : 0.00.0 │ + ○ ○ ○ ○ ┃",
+        _   => b"┃ Ana6 00│                             Firmware Version : 0.00.0 │ + ○ ○ ○ ○ ┃",
+    }
+}
+
+#[inline(always)]
+pub fn ui_border_bot() -> &const [u8] {
+    b"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
+}

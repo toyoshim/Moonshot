@@ -15,7 +15,6 @@ mod m68k {
 
 use m68k::x68k::dos;
 use m68k::x68k::iocs;
-use utf8_sjis::*;
 
 // 8255 PPI joystick port 1 MMIO ($00E9A001 Port A, $00E9A007 Control)
 // Accessed directly inside x68k_ms_comm's cycle-exact 68000 inline assembly.
@@ -26,7 +25,6 @@ volatile static mut MAPPER_ADDRESS: u16 @ 0x00ECD002;
 volatile static mut MAPPER_DATA: u16 @ 0x00ECD004;
 volatile static mut MAPPER_COMMIT: u16 @ 0x00ECD006;
 
-static mut SJIS_BUF: [u8; 1024] = [0u8; 1024];
 static mut MS_TIMEOUT: u16 = 800u16;
 
 pub fn x68k_super_enter() -> i32 {
@@ -39,11 +37,12 @@ pub fn x68k_super_leave(ssp: i32) {
     }
 }
 
+// Zero-copy DOS _WRITE directly from OUT_BUF / ERR_BUF (pre-encoded CP932 + CRLF).
 fn write_handle(handle: u16, data: &[u8]) {
-    let sj_len: u32 = utf8_to_sjis_crlf(data, &mut SJIS_BUF);
-    if sj_len > 0u32 {
-        let ptr: u32 = addr_of(SJIS_BUF[0u16]) as u32;
-        let _ = dos::write(handle, ptr, sj_len);
+    let len: u32 = data.len() as u32;
+    if len > 0u32 {
+        let ptr: u32 = addr_of(data[0u16]) as u32;
+        let _ = dos::write(handle, ptr, len);
     }
 }
 

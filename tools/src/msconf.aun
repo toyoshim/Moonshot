@@ -6,6 +6,7 @@ use comm::*;
 use layout_config::*;
 use mscmd::*;
 use platform::*;
+use ui_res::*;
 
 pub const MSCONF_VERSION_MAJOR: u8 = 2u8;
 pub const MSCONF_VERSION_MINOR: u8 = 0u8;
@@ -30,7 +31,7 @@ const DIGITAL_WIDTHS: [u8; 15] = [
 ];
 const ANALOG_WIDTHS: [u8; 5] = [1u8, 2u8, 2u8, 2u8, 2u8];
 
-static mut OUT_BUF: [u8; 512] = [0u8; 512];
+static mut OUT_BUF: [u8; 1024] = [0u8; 1024];
 static mut OUT_LEN: u16 = 0u16;
 static mut ERR_BUF: [u8; 160] = [0u8; 160];
 static mut ERR_LEN: u16 = 0u16;
@@ -72,7 +73,7 @@ fn out_flush() {
 }
 
 fn out_byte(b: u8) {
-    if OUT_LEN >= 512u16 {
+    if OUT_LEN >= 1024u16 {
         out_flush();
     }
     OUT_BUF[OUT_LEN as u32] = b;
@@ -81,9 +82,7 @@ fn out_byte(b: u8) {
 
 fn out_str(s: &const [u8]) {
     let n: u32 = s.len() as u32;
-    // Flush before appending if this string would overflow OUT_BUF so multi-byte
-    // UTF-8 sequences and ANSI escape sequences are never split across flushes.
-    if n <= 512u32 && (OUT_LEN as u32) +% n > 512u32 {
+    if n <= 1024u32 && (OUT_LEN as u32) +% n > 1024u32 {
         out_flush();
     }
     for i in 0u32..n {
@@ -185,24 +184,10 @@ fn err_dec2_u8(v: u8) {
 
 fn show_label(kind: u8) {
     out_esc_pos(3u8, 9u8);
-    // NOTE: Use byte string literals (b"...") for UTF-8 non-ASCII strings because
-    // Aun's lex_string() currently widens each raw byte via `other as char` into UTF-8.
     if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
-        match kind {
-            0u8 => out_str(b"Legacy>│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
-            1u8 => out_str(b"Std2B >│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
-            2u8 => out_str(b"Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2"),
-            3u8 => out_str(b"MagPad>│ ↑ ↓ ← → │       │ Ａ Ｂ Ｃ │ Ｄ Ｌ Ｒ │       │              "),
-            4u8 => out_str(b" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              "),
-            _   => out_str(b" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              "),
-        }
+        out_str(ui_label_mapper(kind));
     } else {
-        match kind {
-            0u8 => out_str(b"Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2"),
-            1u8 => out_str(b" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              "),
-            2u8 => out_str(b" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              "),
-            _   => out_str(b"NORMAL>│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ    │          │       │              "),
-        }
+        out_str(ui_label_moonshot(kind));
     }
     comm_set_layout_mode(COMM_MODE, kind);
 }
@@ -232,11 +217,7 @@ fn show_cursor(active: bool) {
 
 fn show_button(y: u8, x: u8, active: bool) {
     out_esc_pos(y, x);
-    if active {
-        out_str(b"●");
-    } else {
-        out_str(b"○");
-    }
+    out_str(ui_glyph(active));
 }
 
 fn show_value(y: u8, x: u8, val: u8) {
@@ -305,26 +286,33 @@ fn show_save_result(err: u8) {
     }
 }
 
-fn show_digital(i: u8) {
+fn show_digital_row(i: u8, skip_default: bool) {
     let idx: u32 = i as u32;
     let y: u8 = 7u8 +% i;
     let m1: u8 = CONFIG.digital[idx].map1;
     let m2: u8 = CONFIG.digital[idx].map2;
-    show_button(y, 19u8, (m1 & 0x20u8) != 0u8); // Up
-    show_button(y, 22u8, (m1 & 0x10u8) != 0u8); // Down
-    show_button(y, 25u8, (m1 & 0x08u8) != 0u8); // Left
-    show_button(y, 28u8, (m1 & 0x04u8) != 0u8); // Right
-    show_button(y, 34u8, (m1 & 0x40u8) != 0u8); // Select
-    show_button(y, 37u8, (m1 & 0x80u8) != 0u8); // Start
-    show_button(y, 43u8, (m1 & 0x02u8) != 0u8); // 1
-    show_button(y, 46u8, (m1 & 0x01u8) != 0u8); // 2
-    show_button(y, 49u8, (m2 & 0x80u8) != 0u8); // 3
-    show_button(y, 55u8, (m2 & 0x40u8) != 0u8); // 4
-    show_button(y, 58u8, (m2 & 0x20u8) != 0u8); // 5
-    show_button(y, 61u8, (m2 & 0x10u8) != 0u8); // 6
-    show_button(y, 67u8, (m2 & 0x08u8) != 0u8); // 7
-    show_button(y, 70u8, (m2 & 0x04u8) != 0u8); // 8
-    show_rapid_fire(y, 81u8, CONFIG.digital[idx].rapid_fire);
+    if !skip_default || (m1 & 0x20u8) != 0u8 { show_button(y, 19u8, (m1 & 0x20u8) != 0u8); } // Up
+    if !skip_default || (m1 & 0x10u8) != 0u8 { show_button(y, 22u8, (m1 & 0x10u8) != 0u8); } // Down
+    if !skip_default || (m1 & 0x08u8) != 0u8 { show_button(y, 25u8, (m1 & 0x08u8) != 0u8); } // Left
+    if !skip_default || (m1 & 0x04u8) != 0u8 { show_button(y, 28u8, (m1 & 0x04u8) != 0u8); } // Right
+    if !skip_default || (m1 & 0x40u8) != 0u8 { show_button(y, 34u8, (m1 & 0x40u8) != 0u8); } // Select
+    if !skip_default || (m1 & 0x80u8) != 0u8 { show_button(y, 37u8, (m1 & 0x80u8) != 0u8); } // Start
+    if !skip_default || (m1 & 0x02u8) != 0u8 { show_button(y, 43u8, (m1 & 0x02u8) != 0u8); } // 1
+    if !skip_default || (m1 & 0x01u8) != 0u8 { show_button(y, 46u8, (m1 & 0x01u8) != 0u8); } // 2
+    if !skip_default || (m2 & 0x80u8) != 0u8 { show_button(y, 49u8, (m2 & 0x80u8) != 0u8); } // 3
+    if !skip_default || (m2 & 0x40u8) != 0u8 { show_button(y, 55u8, (m2 & 0x40u8) != 0u8); } // 4
+    if !skip_default || (m2 & 0x20u8) != 0u8 { show_button(y, 58u8, (m2 & 0x20u8) != 0u8); } // 5
+    if !skip_default || (m2 & 0x10u8) != 0u8 { show_button(y, 61u8, (m2 & 0x10u8) != 0u8); } // 6
+    if !skip_default || (m2 & 0x08u8) != 0u8 { show_button(y, 67u8, (m2 & 0x08u8) != 0u8); } // 7
+    if !skip_default || (m2 & 0x04u8) != 0u8 { show_button(y, 70u8, (m2 & 0x04u8) != 0u8); } // 8
+    let rf: u8 = CONFIG.digital[idx].rapid_fire;
+    if !skip_default || rf != 0u8 || COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        show_rapid_fire(y, 81u8, rf);
+    }
+}
+
+fn show_digital(i: u8) {
+    show_digital_row(i, false);
 }
 
 fn show_analog(i: u8) {
@@ -339,17 +327,15 @@ fn show_analog(i: u8) {
     }
     for ch in 0u8..4u8 {
         out_byte(b' ');
-        if dst_ch == ch {
-            out_str(b"●");
-        } else {
-            out_str(b"○");
-        }
+        out_str(ui_glyph(dst_ch == ch));
     }
 }
 
 fn show_config() {
+    // Screen template already drew every digital cell as ○ and rapid fire as OFF,
+    // so skip unchanged default cells to speed up initial draw on 10 MHz X68000.
     for i in 0u8..16u8 {
-        show_digital(i);
+        show_digital_row(i, true);
     }
     for i in 0u8..6u8 {
         show_analog(i);
@@ -359,13 +345,13 @@ fn show_config() {
 fn print_screen_line(s: &const [u8]) {
     out_esc_right(5u8);
     out_str(s);
-    out_byte(0x0Au8);
+    out_str(ui_nl());
 }
 
-fn print_digital_row(prefix: &const [u8]) {
+fn print_digital_row(row: u8) {
     out_esc_right(5u8);
-    out_str(prefix);
-    out_str(b"│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │       OFF     ┃\n");
+    out_str(ui_digital_prefix(row));
+    out_str(ui_digital_tail());
 }
 
 fn screen_setup() {
@@ -375,38 +361,19 @@ fn screen_setup() {
     } else {
         print_screen_line("                          * Moonshot Layout Configurations *                          ");
     }
-    print_screen_line(b"┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓");
-    print_screen_line(b"┃<      >│             │       │          │          │       │               ┃");
-    print_screen_line(b"┃[OUTPUT]│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │   00 00 00 00 ┃");
-    print_screen_line(b"┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫");
-    print_screen_line(b"┃[INPUT] │                   Layout Map Matrix                   │   RAPID FIRE  ┃");
-    print_digital_row(b"┃  ↑  ○");
-    print_digital_row(b"┃  ↓  ○");
-    print_digital_row(b"┃  ←  ○");
-    print_digital_row(b"┃  →  ○");
-    print_digital_row(b"┃ Dig1 ○");
-    print_digital_row(b"┃ Dig2 ○");
-    print_digital_row(b"┃ Dig3 ○");
-    print_digital_row(b"┃ Dig4 ○");
-    print_digital_row(b"┃ Dig5 ○");
-    print_digital_row(b"┃ Dig6 ○");
-    print_digital_row(b"┃ Dig7 ○");
-    print_digital_row(b"┃ Dig8 ○");
-    print_digital_row(b"┃ Dig9 ○");
-    print_digital_row(b"┃ DigA ○");
-    print_digital_row(b"┃ DigB ○");
-    print_digital_row(b"┃ DigC ○");
-    print_screen_line(b"┃ Ana1 00│                                                       │ + ○ ○ ○ ○ ┃");
-    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
-        print_screen_line(b"┃ Ana2 00│ L: Layout Mode (Legacy/Std2B/Cyber/Mag.Pad/CPSF/MD6B) │ + ○ ○ ○ ○ ┃");
-    } else {
-        print_screen_line(b"┃ Ana2 00│ L: Label Switch (Cyber/CPSF/MD6B)                     │ + ○ ○ ○ ○ ┃");
+    print_screen_line(ui_border_top());
+    print_screen_line(ui_row_header());
+    print_screen_line(ui_row_output());
+    print_screen_line(ui_border_mid());
+    print_screen_line(ui_row_input());
+    for row in 0u8..16u8 {
+        print_digital_row(row);
     }
-    print_screen_line(b"┃ Ana3 00│ S: Save to Device                                     │ + ○ ○ ○ ○ ┃");
-    print_screen_line(b"┃ Ana4 00│ Q: Quit                                               │ + ○ ○ ○ ○ ┃");
-    print_screen_line(b"┃ Ana5 00│                             MsConfig Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
-    print_screen_line(b"┃ Ana6 00│                             Firmware Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
-    print_screen_line(b"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛");
+    let mapper_mode: bool = COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z;
+    for row in 0u8..6u8 {
+        print_screen_line(ui_row_ana(row, mapper_mode));
+    }
+    print_screen_line(ui_border_bot());
 
     LABEL_TYPE = comm_get_layout_mode(COMM_MODE);
     show_label(LABEL_TYPE);
@@ -800,7 +767,8 @@ machine MsConf {
             }
             err_str("Moonshot (");
             err_dec_u8(parse_err);
-            err_str("): device not found, retrying with slow mode option\n");
+            err_str("): device not found, retrying with slow mode option");
+            err_str(ui_nl());
             err_flush();
             platform_ms_set_timeout(MS_SLOW_TIMEOUT);
             let len: u8 = ms_build_get_version(&mut IO_CMD);
@@ -834,7 +802,8 @@ machine MsConf {
             }
             err_str("Moonshot (");
             err_dec_u8(parse_err);
-            err_str("): still device not found\n");
+            err_str("): still device not found");
+            err_str(ui_nl());
             err_flush();
             if comm_mapper_connect(&mut maj, &mut min, &mut pat) {
                 COMM_MODE = COMM_MODE_JOYPAD_MAPPER_Z;
@@ -867,14 +836,15 @@ machine MsConf {
             }
             err_str("Moonshot (");
             err_dec_u8(parse_err);
-            err_str("): communication failed to load configuration\n");
+            err_str("): communication failed to load configuration");
+            err_str(ui_nl());
             err_str("firmware: ");
             err_dec_u8(VERSION_MAJOR);
             err_byte(b'.');
             err_dec2_u8(VERSION_MINOR);
             err_byte(b'.');
             err_dec_u8(VERSION_PATCH);
-            err_byte(0x0Au8);
+            err_str(ui_nl());
             err_flush();
             EXIT_CODE = 2u8;
             transit Done;

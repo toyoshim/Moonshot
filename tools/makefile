@@ -10,12 +10,13 @@ COMMON_SRCS = \
 X68K_SRCS = \
 	src/main_x68k.aun \
 	$(COMMON_SRCS) \
-	src/utf8_sjis.aun \
+	src/platform/x68k/ui_res.aun \
 	src/platform/x68k/platform.aun
 
 WASM_SRCS = \
 	src/main_wasm.aun \
 	$(COMMON_SRCS) \
+	src/platform/utf8/ui_res.aun \
 	src/platform/wasm/platform.aun
 
 .PHONY: all x68k wasm test host-test sim-test wasm-test clean

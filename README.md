@@ -36,10 +36,10 @@ Measured with Aun `4b9b83e2` (`--release --opt size`):
 
 | Artifact | Legacy (GCC/HAS / Emscripten) | Aun (`4b9b83e2`) | Delta |
 |---|---:|---:|---:|
-| **X68000** (`tools/msconf.x`) | 26,128 B | **19,014 B** | **-7,114 B (-27.2%)** |
-| **WebAssembly** (`docs/msconf.wasm`) | 81,966 B | **14,887 B** | **-67,079 B (-81.8%)** |
+| **X68000** (`tools/msconf.x`) | 26,128 B | **18,632 B** | **-7,496 B (-28.7%)** |
+| **WebAssembly** (`docs/msconf.wasm`) | 81,966 B | **16,653 B** | **-65,313 B (-79.7%)** |
 | **Web JS glue** (`docs/msconf.js`) | 73,517 B | **4,623 B** | **-68,894 B (-93.7%)** |
-| **Web total** (`wasm` + `js`) | 155,483 B | **19,510 B** | **-135,973 B (-87.5%)** |
+| **Web total** (`wasm` + `js`) | 155,483 B | **21,276 B** | **-134,207 B (-86.3%)** |
 
 ### Build & Test
 
