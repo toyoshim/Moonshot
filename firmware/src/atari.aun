@@ -34,14 +34,11 @@ static mut OUT: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8];
 #[owned_by(Gpio)]
 #[space(Data)]
 static mut MODE: u8 = MODE_NORMAL;
-// TODO(https://github.com/toyoshim-i/aun/issues/1032): Also tracked by #1033 —
-// small scalar globals are placed in XData to avoid Data/IData→XData frame
-// spills (2x-3x ROM blowup) and the 256 B xdata_frame_cursor ceiling.
 #[owned_by(Gpio)]
-#[space(XData)]
+#[space(Data)]
 static mut CYBER_TIMEOUT_CUR: u16 = CYBER_TIMEOUT;
 #[owned_by(Gpio)]
-#[space(XData)]
+#[space(Data)]
 static mut CYBER_MINIMUM_CUR: u16 = CYBER_MINIMUM;
 #[owned_by(Gpio)]
 #[space(Data)]
@@ -52,7 +49,7 @@ static mut FRAME_TIMER: u16 = 0u16;
 #[space(XData)]
 static mut BUTTON_PRESSED: bool = false;
 
-pub(crate) fn atari_pack_normal_proto1(buttons: u16, out: &mut [u8]) {
+pub fn atari_pack_normal_proto1(buttons: u16, out: &mut [u8]) {
     let h: u8 = (buttons >> 8u16) as u8;
     let l: u8 = (buttons & 0xFFu16) as u8;
     let mut o0: u8 = (if (h & 0x20u8) != 0u8 { 0u8 } else { 0x01u8 })
@@ -77,7 +74,7 @@ pub(crate) fn atari_pack_normal_proto1(buttons: u16, out: &mut [u8]) {
     out[1] = o1;
 }
 
-pub(crate) fn atari_pack_normal_ms2(buttons: u16, out: &mut [u8]) {
+pub fn atari_pack_normal_ms2(buttons: u16, out: &mut [u8]) {
     let h: u8 = (buttons >> 8u16) as u8;
     let l: u8 = (buttons & 0xFFu16) as u8;
     let mut o0: u8 = (if (h & 0x10u8) != 0u8 { 0u8 } else { 0x01u8 })
@@ -102,7 +99,7 @@ pub(crate) fn atari_pack_normal_ms2(buttons: u16, out: &mut [u8]) {
     out[1] = o1;
 }
 
-pub(crate) fn atari_pack_cyber(
+pub fn atari_pack_cyber(
     buttons: u16,
     a0_u16: u16,
     a1_u16: u16,
@@ -132,7 +129,7 @@ pub(crate) fn atari_pack_cyber(
     out[5] = (d0 << 6u8) | ((d1 & 0x0Cu8) << 2u8) | 0x0Fu8;
 }
 
-pub(crate) fn atari_pack_md(buttons: u16, out: &mut [u8]) {
+pub fn atari_pack_md(buttons: u16, out: &mut [u8]) {
     let h: u8 = (buttons >> 8u16) as u8;
     let l: u8 = (buttons & 0xFFu16) as u8;
     // D | U | Start | B1
@@ -156,7 +153,7 @@ pub(crate) fn atari_pack_md(buttons: u16, out: &mut [u8]) {
         | (if (l & 0x10u8) != 0u8 { 0u8 } else { 0x80u8 });
 }
 
-pub(crate) fn atari_pack_lr(buttons: u16, rx: u16, ry: u16, out: &mut [u8]) {
+pub fn atari_pack_lr(buttons: u16, rx: u16, ry: u16, out: &mut [u8]) {
     let b: u8 = (buttons >> 8u16) as u8;
     // XX XX B1 B2 LR LL LU LD
     out[0] = (0xC0u8
@@ -201,10 +198,8 @@ fn md_6b_handshake() {
     let _rem: u16 = board_wait_com_low(MD_STATE_SHORT_TIMEOUT);
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) instead
-// of pub so aun-mcs51 does not add this ISR-only function to main_roots.
 #[requires(di)]
-pub(crate) fn atari_gpio_int() {
+pub fn atari_gpio_int() {
     if !BOARD_IS_PROTO1 && MODE == MODE_MD {
         md_6b_handshake();
         // Reset for initial idle state regardless of completion or timeout.
@@ -304,7 +299,7 @@ pub(crate) fn atari_gpio_int() {
     board_set_low_cycle_signals(0x0Fu8);
 }
 
-pub(crate) fn atari_init() {
+pub fn atari_init() {
     pin_mode(4u8, 6u8, PinMode::InputPullup);
     pin_mode(2u8, 0u8, PinMode::Output);
     pin_mode(2u8, 1u8, PinMode::Output);
@@ -328,7 +323,7 @@ pub(crate) fn atari_init() {
     atari_set_mode(settings_load_mode());
 }
 
-pub(crate) fn atari_set_mode(new_mode: u8) {
+pub fn atari_set_mode(new_mode: u8) {
     let clamped: u8 = if new_mode > BOARD_MODE_LAST {
         MODE_NORMAL
     } else {
@@ -376,7 +371,7 @@ pub(crate) fn atari_set_mode(new_mode: u8) {
     }
 }
 
-pub(crate) fn atari_get_mode() -> u8 {
+pub fn atari_get_mode() -> u8 {
     critical {
         MODE
     }
@@ -403,7 +398,7 @@ fn wait_mode_button_hold_1s(start_ms: u16) -> bool {
     true
 }
 
-pub(crate) fn atari_poll() {
+pub fn atari_poll() {
     // Drain any deferred flash commit or mode switch requested from Gpio ISR.
     if command_take_pending_commit() {
         let _ok: bool = settings_commit();

@@ -105,25 +105,25 @@ fn grove_i2c_read(data: &mut u8) -> bool {
         return false;
     }
     if GROVE_PHASE == PHASE_FACES {
-        *data = grove_pack_faces(controller_digital_locked(0u8));
+        *data = grove_pack_faces(controller_digital(0u8));
         return true;
     }
     let reg: u8 = GROVE_REG;
     let val: u8 = match reg {
-        0x00u8 => (controller_raw_digital_locked(0u8) >> 8u16) as u8,
-        0x01u8 => (controller_raw_digital_locked(0u8) & 0xFFu16) as u8,
-        0x02u8 => (controller_raw_analog_locked(0u8, 0u8) >> 8u16) as u8,
-        0x03u8 => (controller_raw_analog_locked(0u8, 0u8) & 0xFFu16) as u8,
-        0x04u8 => (controller_raw_analog_locked(0u8, 1u8) >> 8u16) as u8,
-        0x05u8 => (controller_raw_analog_locked(0u8, 1u8) & 0xFFu16) as u8,
-        0x06u8 => (controller_raw_analog_locked(0u8, 2u8) >> 8u16) as u8,
-        0x07u8 => (controller_raw_analog_locked(0u8, 2u8) & 0xFFu16) as u8,
-        0x08u8 => (controller_raw_analog_locked(0u8, 3u8) >> 8u16) as u8,
-        0x09u8 => (controller_raw_analog_locked(0u8, 3u8) & 0xFFu16) as u8,
-        0x0Au8 => (controller_raw_analog_locked(0u8, 4u8) >> 8u16) as u8,
-        0x0Bu8 => (controller_raw_analog_locked(0u8, 4u8) & 0xFFu16) as u8,
-        0x0Cu8 => (controller_raw_analog_locked(0u8, 5u8) >> 8u16) as u8,
-        0x0Du8 => (controller_raw_analog_locked(0u8, 5u8) & 0xFFu16) as u8,
+        0x00u8 => (controller_raw_digital(0u8) >> 8u16) as u8,
+        0x01u8 => (controller_raw_digital(0u8) & 0xFFu16) as u8,
+        0x02u8 => (controller_raw_analog(0u8, 0u8) >> 8u16) as u8,
+        0x03u8 => (controller_raw_analog(0u8, 0u8) & 0xFFu16) as u8,
+        0x04u8 => (controller_raw_analog(0u8, 1u8) >> 8u16) as u8,
+        0x05u8 => (controller_raw_analog(0u8, 1u8) & 0xFFu16) as u8,
+        0x06u8 => (controller_raw_analog(0u8, 2u8) >> 8u16) as u8,
+        0x07u8 => (controller_raw_analog(0u8, 2u8) & 0xFFu16) as u8,
+        0x08u8 => (controller_raw_analog(0u8, 3u8) >> 8u16) as u8,
+        0x09u8 => (controller_raw_analog(0u8, 3u8) & 0xFFu16) as u8,
+        0x0Au8 => (controller_raw_analog(0u8, 4u8) >> 8u16) as u8,
+        0x0Bu8 => (controller_raw_analog(0u8, 4u8) & 0xFFu16) as u8,
+        0x0Cu8 => (controller_raw_analog(0u8, 5u8) >> 8u16) as u8,
+        0x0Du8 => (controller_raw_analog(0u8, 5u8) & 0xFFu16) as u8,
         _ => 0u8,
     };
     *data = val;
@@ -135,12 +135,12 @@ fn grove_i2c_read(data: &mut u8) -> bool {
 #[requires(di)]
 fn grove_i2c_end() {}
 
-pub(crate) fn grove_init() {
+pub fn grove_init() {
     let _ok: bool = i2c_init_device(I2cSda::P0_2, 0u8, 0xFFu8);
     i2c_device_set_exclusive_raw(GROVE_EXCLUSIVE_RAW);
 }
 
-pub(crate) fn grove_update_interrupt(ie: u8) {
+pub fn grove_update_interrupt(ie: u8) {
     i2c_update_interrupt(ie);
 }
 

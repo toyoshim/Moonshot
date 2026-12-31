@@ -107,58 +107,54 @@ pub unsafe fn asm_moonshot_wait_com_low() {
     );
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1034): Board helpers are
-// pub(crate) instead of pub so ISR-only functions are not added to main_roots.
 #[inline(always)]
-pub(crate) fn board_atari_wait(count: u16) {
+pub fn board_atari_wait(count: u16) {
     unsafe { moonshot_atari_wait(count); }
 }
 
 #[inline(always)]
-pub(crate) fn board_wait_com_high(timeout: u16) -> u16 {
+pub fn board_wait_com_high(timeout: u16) -> u16 {
     unsafe { moonshot_wait_com_high(timeout) }
 }
 
 #[inline(always)]
-pub(crate) fn board_wait_com_low(timeout: u16) -> u16 {
+pub fn board_wait_com_low(timeout: u16) -> u16 {
     unsafe { moonshot_wait_com_low(timeout) }
 }
 
 #[inline(always)]
-pub(crate) fn board_com_is_high() -> bool {
+pub fn board_com_is_high() -> bool {
     io_bit_in(P2, P2_6_BIT)
 }
 
 #[inline(always)]
-#[reentrant]
-pub(crate) fn board_set_low_cycle_signals(v: u8) {
+pub fn board_set_low_cycle_signals(v: u8) {
     io_out(P2, 0x20u8 | (v & 0x0Fu8));
 }
 
 #[inline(always)]
-pub(crate) fn board_set_high_cycle_signals(v: u8) {
+pub fn board_set_high_cycle_signals(v: u8) {
     io_out(P2, 0x30u8 | (v & 0x0Fu8));
 }
 
 #[inline(always)]
-pub(crate) fn board_set_ready() {
+pub fn board_set_ready() {
     io_bit_out(P2, P2_5_BIT, false);
 }
 
 #[inline(always)]
-#[reentrant]
-pub(crate) fn board_reset_ready() {
+pub fn board_reset_ready() {
     io_bit_out(P2, P2_5_BIT, true);
 }
 
 #[inline(always)]
-pub(crate) fn board_prepare_cyber_mode() {}
+pub fn board_prepare_cyber_mode() {}
 
-pub(crate) fn board_init_pins() {
+pub fn board_init_pins() {
     uart1_init(UART1_P2, Uart1Speed::Baud115200);
 }
 
 #[inline(always)]
-pub(crate) fn board_output_normal(out0: u8, _out1: u8) {
+pub fn board_output_normal(out0: u8, _out1: u8) {
     io_out(P2, out0);
 }

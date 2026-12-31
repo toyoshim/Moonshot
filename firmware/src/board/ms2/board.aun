@@ -154,31 +154,28 @@ pub unsafe fn asm_moonshot_wait_com_low() {
     );
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1034): Board helpers are
-// pub(crate) instead of pub so ISR-only functions are not added to main_roots.
 #[inline(always)]
-pub(crate) fn board_atari_wait(count: u16) {
+pub fn board_atari_wait(count: u16) {
     unsafe { moonshot_atari_wait(count); }
 }
 
 #[inline(always)]
-pub(crate) fn board_wait_com_high(timeout: u16) -> u16 {
+pub fn board_wait_com_high(timeout: u16) -> u16 {
     unsafe { moonshot_wait_com_high(timeout) }
 }
 
 #[inline(always)]
-pub(crate) fn board_wait_com_low(timeout: u16) -> u16 {
+pub fn board_wait_com_low(timeout: u16) -> u16 {
     unsafe { moonshot_wait_com_low(timeout) }
 }
 
 #[inline(always)]
-pub(crate) fn board_com_is_high() -> bool {
+pub fn board_com_is_high() -> bool {
     io_bit_in(P1, P1_4_BIT)
 }
 
 #[inline(always)]
-#[reentrant]
-pub(crate) fn board_set_low_cycle_signals(v: u8) {
+pub fn board_set_low_cycle_signals(v: u8) {
     let idx: u16 = (v & 0x0Fu8) as u16;
     let adjusted: u8 = SWAPH[idx];
     io_out(P4_OUT, adjusted);
@@ -187,7 +184,7 @@ pub(crate) fn board_set_low_cycle_signals(v: u8) {
 }
 
 #[inline(always)]
-pub(crate) fn board_set_high_cycle_signals(v: u8) {
+pub fn board_set_high_cycle_signals(v: u8) {
     let idx: u16 = (v & 0x0Fu8) as u16;
     let adjusted: u8 = SWAPH[idx];
     io_out(P4_OUT, adjusted);
@@ -196,24 +193,23 @@ pub(crate) fn board_set_high_cycle_signals(v: u8) {
 }
 
 #[inline(always)]
-pub(crate) fn board_set_ready() {
+pub fn board_set_ready() {
     io_bit_out(P2, P2_4_BIT, false);
     io_bit_out(P3, P3_5_BIT, false);
 }
 
 #[inline(always)]
-#[reentrant]
-pub(crate) fn board_reset_ready() {
+pub fn board_reset_ready() {
     io_bit_out(P2, P2_4_BIT, true);
     io_bit_out(P3, P3_5_BIT, true);
 }
 
 #[inline(always)]
-pub(crate) fn board_prepare_cyber_mode() {
+pub fn board_prepare_cyber_mode() {
     io_out(P2, 0xDFu8);
 }
 
-pub(crate) fn board_init_pins() {
+pub fn board_init_pins() {
     pin_mode(1u8, 4u8, PinMode::InputPullup); // COM
 
     pin_mode(3u8, 4u8, PinMode::Output); // B3
@@ -235,7 +231,7 @@ pub(crate) fn board_init_pins() {
 }
 
 #[inline(always)]
-pub(crate) fn board_output_normal(out0: u8, out1: u8) {
+pub fn board_output_normal(out0: u8, out1: u8) {
     io_out(P2, out0);
     io_out(P3, out1);
     io_out(P4_OUT, out1);

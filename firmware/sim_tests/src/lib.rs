@@ -278,9 +278,6 @@ pub fn main() {
     // =========================================================================
     // 2. Full Firmware Boot (HOST mode) & ROM Size Budget (< 0xEC00)
     // =========================================================================
-    // TODO(https://github.com/toyoshim-i/aun/issues/1035): Full firmware and
-    // ISR simulation tests below compile with `release = true` because --debug
-    // disables #[inline(always)] inlining and triggers false reentrancy errors.
 
     #[test]
     fn full_firmware_boots_into_host_mode_and_fits_flash_budget() {
@@ -1226,11 +1223,9 @@ pub fn main() {
 
     // Configure button[0] (entry 4) to rapid-fire sequence 1 (50% duty, 16ms frame)
     let mut cfg: [u8; 70] = [0u8; 70];
-    critical {
-        settings_load_map_locked(&mut cfg);
-        cfg[4u16 * 4u16 +% 2u16] = 1u8; // entry 4 rapid_fire = 1
-        settings_save_map_locked(&cfg);
-    }
+    settings_load_map(&mut cfg);
+    cfg[4u16 * 4u16 +% 2u16] = 1u8; // entry 4 rapid_fire = 1
+    settings_save_map(&cfg);
 
     // Feed: Up(dpad[0]=bit0) + btn0(B1 rapid, bit1) + btn2(B3, bit2) + Right stick right/down (a2=0xC0, a3=0xC0)
     // Default analog map: raw[2]->a3, raw[3]->a2, so raw[2]=0xC0, raw[3]=0xC0 gives rx=0xC000, ry=0xC000!

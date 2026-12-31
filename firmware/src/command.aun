@@ -32,9 +32,6 @@ const SPACE_SCRATCH_MEMORY: u8 = 0u8;
 #[owned_by(Gpio)]
 #[space(XData)]
 static mut SCRATCH_MEMORY: [u8; 256] = [0u8; 256];
-// TODO(https://github.com/toyoshim-i/aun/issues/1032): Also tracked by #1033 —
-// small command state scalars are kept in XData to avoid Data/IData→XData
-// frame spills and the 256 B xdata_frame_cursor ceiling.
 #[owned_by(Gpio)]
 #[space(XData)]
 static mut OPERATING_PLAYER: u8 = 0u8;
@@ -165,104 +162,99 @@ fn run_transaction(data: u8, result: &mut [u8]) -> bool {
     true
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1035): --debug disables
-// #[inline(always)] inlining, breaking mcs51 reentrancy checks on the
-// #[inline(always)] helpers called below; build with --release until fixed.
-// TODO(https://github.com/toyoshim-i/aun/issues/1036): Uses #[requires(di)]
-// instead of internal critical { ... } because calling a critical-emitting
-// helper from an ISR or outer critical block silently re-enables EA.
-#[requires(di)]
-#[reentrant]
-pub(crate) fn command_execute(cmd: u8, result: &mut [u8]) {
-    if TRANSACTION_CMD != 0u8 {
-        if run_transaction(cmd, result) {
-            return;
-        }
-    } else {
-        match cmd {
-            CMD_GET_VERSION => {
-                result[0] = VERSION_MAJOR;
-                result[1] = VERSION_MINOR;
-                result[2] = VERSION_PATCH;
-            }
-            CMD_GET_RAW_DIGITAL => {
-                let d: u16 = controller_raw_digital_locked(OPERATING_PLAYER);
-                result[0] = (d >> 8u16) as u8;
-                result[1] = (d & 0xFFu16) as u8;
-                result[2] = 0u8;
-            }
-            CMD_GET_RAW_ANALOG_1_3 => {
-                result[0] = (controller_raw_analog_locked(OPERATING_PLAYER, 0u8) >> 8u16) as u8;
-                result[1] = (controller_raw_analog_locked(OPERATING_PLAYER, 1u8) >> 8u16) as u8;
-                result[2] = (controller_raw_analog_locked(OPERATING_PLAYER, 2u8) >> 8u16) as u8;
-            }
-            CMD_GET_RAW_ANALOG_4_6 => {
-                result[0] = (controller_raw_analog_locked(OPERATING_PLAYER, 3u8) >> 8u16) as u8;
-                result[1] = (controller_raw_analog_locked(OPERATING_PLAYER, 4u8) >> 8u16) as u8;
-                result[2] = (controller_raw_analog_locked(OPERATING_PLAYER, 5u8) >> 8u16) as u8;
-            }
-            CMD_COMMIT_LAYOUT_SETTINGS => {
-                PENDING_COMMIT = true;
-                result[0] = SETTINGS_MAP_SIZE;
-                result[1] = 0u8;
-                result[2] = 0u8;
-            }
-            CMD_STORE_OPERATING_PLAYER => {
-                OPERATING_PLAYER = SCRATCH_MEMORY[0] & 1u8;
-                result[0] = OPERATING_PLAYER;
-                result[1] = 0u8;
-                result[2] = 0u8;
-            }
-            CMD_STORE_LAYOUT_SETTINGS => {
-                settings_save_map_locked(&SCRATCH_MEMORY[0u16..70u16]);
-                result[0] = SETTINGS_MAP_SIZE;
-                result[1] = 0u8;
-                result[2] = 0u8;
-            }
-            CMD_LOAD_LAYOUT_SETTINGS => {
-                settings_load_map_locked(&mut SCRATCH_MEMORY[0u16..70u16]);
-                result[0] = SETTINGS_MAP_SIZE;
-                result[1] = 0u8;
-                result[2] = 0u8;
-            }
-            CMD_STORE_OPERATING_MODE => {
-                PENDING_MODE = SCRATCH_MEMORY[0];
-                PENDING_MODE_VALID = true;
-                result[0] = SCRATCH_MEMORY[0];
-                result[1] = 0u8;
-                result[2] = 0u8;
-            }
-            CMD_SET_TRANSFER_SPACE
-            | CMD_SET_TRANSFER_ADDRESS
-            | CMD_SET_TRANSFER_HIGH_ADDRESS
-            | CMD_SET_TRANSFER_LENGTH
-            | CMD_TRANSFER_TO_DEVICE
-            | CMD_TRANSFER_TO_HOST => {
-                TRANSACTION_CMD = cmd;
-                CHECK_XOR = 0u8;
-                result[0] = cmd;
-                result[1] = cmd;
-                result[2] = cmd;
-            }
-            _ => {
-                result[0] = cmd;
-                result[1] = 0xFFu8;
-                result[2] = 0xFFu8;
-                result[3] = 0xE0u8; // Invalid SUM
+pub fn command_execute(cmd: u8, result: &mut [u8]) {
+    critical {
+        if TRANSACTION_CMD != 0u8 {
+            if run_transaction(cmd, result) {
                 return;
             }
+        } else {
+            match cmd {
+                CMD_GET_VERSION => {
+                    result[0] = VERSION_MAJOR;
+                    result[1] = VERSION_MINOR;
+                    result[2] = VERSION_PATCH;
+                }
+                CMD_GET_RAW_DIGITAL => {
+                    let d: u16 = controller_raw_digital(OPERATING_PLAYER);
+                    result[0] = (d >> 8u16) as u8;
+                    result[1] = (d & 0xFFu16) as u8;
+                    result[2] = 0u8;
+                }
+                CMD_GET_RAW_ANALOG_1_3 => {
+                    result[0] = (controller_raw_analog(OPERATING_PLAYER, 0u8) >> 8u16) as u8;
+                    result[1] = (controller_raw_analog(OPERATING_PLAYER, 1u8) >> 8u16) as u8;
+                    result[2] = (controller_raw_analog(OPERATING_PLAYER, 2u8) >> 8u16) as u8;
+                }
+                CMD_GET_RAW_ANALOG_4_6 => {
+                    result[0] = (controller_raw_analog(OPERATING_PLAYER, 3u8) >> 8u16) as u8;
+                    result[1] = (controller_raw_analog(OPERATING_PLAYER, 4u8) >> 8u16) as u8;
+                    result[2] = (controller_raw_analog(OPERATING_PLAYER, 5u8) >> 8u16) as u8;
+                }
+                CMD_COMMIT_LAYOUT_SETTINGS => {
+                    PENDING_COMMIT = true;
+                    result[0] = SETTINGS_MAP_SIZE;
+                    result[1] = 0u8;
+                    result[2] = 0u8;
+                }
+                CMD_STORE_OPERATING_PLAYER => {
+                    OPERATING_PLAYER = SCRATCH_MEMORY[0] & 1u8;
+                    result[0] = OPERATING_PLAYER;
+                    result[1] = 0u8;
+                    result[2] = 0u8;
+                }
+                CMD_STORE_LAYOUT_SETTINGS => {
+                    settings_save_map(&SCRATCH_MEMORY[0u16..70u16]);
+                    result[0] = SETTINGS_MAP_SIZE;
+                    result[1] = 0u8;
+                    result[2] = 0u8;
+                }
+                CMD_LOAD_LAYOUT_SETTINGS => {
+                    settings_load_map(&mut SCRATCH_MEMORY[0u16..70u16]);
+                    result[0] = SETTINGS_MAP_SIZE;
+                    result[1] = 0u8;
+                    result[2] = 0u8;
+                }
+                CMD_STORE_OPERATING_MODE => {
+                    PENDING_MODE = SCRATCH_MEMORY[0];
+                    PENDING_MODE_VALID = true;
+                    result[0] = SCRATCH_MEMORY[0];
+                    result[1] = 0u8;
+                    result[2] = 0u8;
+                }
+                CMD_SET_TRANSFER_SPACE
+                | CMD_SET_TRANSFER_ADDRESS
+                | CMD_SET_TRANSFER_HIGH_ADDRESS
+                | CMD_SET_TRANSFER_LENGTH
+                | CMD_TRANSFER_TO_DEVICE
+                | CMD_TRANSFER_TO_HOST => {
+                    TRANSACTION_CMD = cmd;
+                    CHECK_XOR = 0u8;
+                    result[0] = cmd;
+                    result[1] = cmd;
+                    result[2] = cmd;
+                }
+                _ => {
+                    result[0] = cmd;
+                    result[1] = 0xFFu8;
+                    result[2] = 0xFFu8;
+                    result[3] = 0xE0u8; // Invalid SUM
+                    return;
+                }
+            }
         }
+        result[3] = cmd ^ result[0] ^ result[1] ^ result[2];
     }
-    result[3] = cmd ^ result[0] ^ result[1] ^ result[2];
 }
 
-#[requires(di)]
 #[inline(always)]
-pub(crate) fn command_in_transaction() -> bool {
-    TRANSACTION_CMD != 0u8
+pub fn command_in_transaction() -> bool {
+    critical {
+        TRANSACTION_CMD != 0u8
+    }
 }
 
-pub(crate) fn command_take_pending_commit() -> bool {
+pub fn command_take_pending_commit() -> bool {
     critical {
         let v: bool = PENDING_COMMIT;
         PENDING_COMMIT = false;
@@ -270,7 +262,7 @@ pub(crate) fn command_take_pending_commit() -> bool {
     }
 }
 
-pub(crate) fn command_take_pending_mode(out_mode: &mut u8) -> bool {
+pub fn command_take_pending_mode(out_mode: &mut u8) -> bool {
     critical {
         if PENDING_MODE_VALID {
             *out_mode = PENDING_MODE;
@@ -285,15 +277,11 @@ pub(crate) fn command_take_pending_mode(out_mode: &mut u8) -> bool {
 #[test]
 fn test_command_version_and_unknown() {
     let mut res: [u8; 4] = [0u8; 4];
-    critical {
-        command_execute(CMD_GET_VERSION, &mut res);
-    }
+    command_execute(CMD_GET_VERSION, &mut res);
     assert!(res[0] == VERSION_MAJOR && res[1] == VERSION_MINOR && res[2] == VERSION_PATCH);
     assert!(res[3] == (CMD_GET_VERSION ^ res[0] ^ res[1] ^ res[2]));
 
-    critical {
-        command_execute(0x99u8, &mut res);
-    }
+    command_execute(0x99u8, &mut res);
     assert!(res[0] == 0x99u8 && res[1] == 0xFFu8 && res[2] == 0xFFu8 && res[3] == 0xE0u8);
 }
 
@@ -303,37 +291,32 @@ fn test_command_load_and_save_config_protocol() {
     let mut res: [u8; 4] = [0u8; 4];
 
     // 1. Load settings into scratch memory, then TRANSFER_TO_HOST 70 bytes (matching tools/mscmd.c)
-    critical {
-        command_execute(CMD_LOAD_LAYOUT_SETTINGS, &mut res);
-        assert!(res[0] == 70u8 && res[3] == (CMD_LOAD_LAYOUT_SETTINGS ^ 70u8));
+    command_execute(CMD_LOAD_LAYOUT_SETTINGS, &mut res);
+    assert!(res[0] == 70u8 && res[3] == (CMD_LOAD_LAYOUT_SETTINGS ^ 70u8));
 
-        command_execute(CMD_SET_TRANSFER_SPACE, &mut res);
-        command_execute(0x00u8, &mut res);
-        assert!(res[0] == 0u8 && res[3] == 0u8);
+    command_execute(CMD_SET_TRANSFER_SPACE, &mut res);
+    command_execute(0x00u8, &mut res);
+    assert!(res[0] == 0u8 && res[3] == 0u8);
 
-        command_execute(CMD_SET_TRANSFER_ADDRESS, &mut res);
-        command_execute(0x00u8, &mut res);
-        command_execute(CMD_SET_TRANSFER_HIGH_ADDRESS, &mut res);
-        command_execute(0x00u8, &mut res);
-        command_execute(CMD_SET_TRANSFER_LENGTH, &mut res);
-        command_execute(70u8, &mut res);
-        command_execute(CMD_TRANSFER_TO_HOST, &mut res);
-        assert!(command_in_transaction());
-    }
+    command_execute(CMD_SET_TRANSFER_ADDRESS, &mut res);
+    command_execute(0x00u8, &mut res);
+    command_execute(CMD_SET_TRANSFER_HIGH_ADDRESS, &mut res);
+    command_execute(0x00u8, &mut res);
+    command_execute(CMD_SET_TRANSFER_LENGTH, &mut res);
+    command_execute(70u8, &mut res);
+    command_execute(CMD_TRANSFER_TO_HOST, &mut res);
+    assert!(command_in_transaction());
 
     let mut host_buf: [u8; 72] = [0u8; 72];
     for chunk in 0u8..18u8 {
-        critical {
-            command_execute(CMD_INV_TRANSFER_TO_HOST, &mut res);
-        }
+        command_execute(CMD_INV_TRANSFER_TO_HOST, &mut res);
         let off: u16 = (chunk as u16) << 2u16;
         host_buf[off] = res[0];
         host_buf[off +% 1u16] = res[1];
         host_buf[off +% 2u16] = res[2];
         host_buf[off +% 3u16] = res[3];
     }
-    let still_tx: bool = critical { command_in_transaction() };
-    assert!(!still_tx);
+    assert!(!command_in_transaction());
 
     // Verify XOR checksum in bytes 70 and 71 (matching tools/mscmd.c)
     let mut x: u8 = 0u8;
@@ -345,47 +328,43 @@ fn test_command_load_and_save_config_protocol() {
 
     // 2. Modify byte 64 (analog 0 map) and TRANSFER_TO_DEVICE + STORE_LAYOUT_SETTINGS + COMMIT
     host_buf[64] = 0x06u8;
-    critical {
-        command_execute(CMD_SET_TRANSFER_SPACE, &mut res);
-        command_execute(0x00u8, &mut res);
-        command_execute(CMD_SET_TRANSFER_ADDRESS, &mut res);
-        command_execute(0x00u8, &mut res);
-        command_execute(CMD_SET_TRANSFER_HIGH_ADDRESS, &mut res);
-        command_execute(0x00u8, &mut res);
-        command_execute(CMD_SET_TRANSFER_LENGTH, &mut res);
-        command_execute(70u8, &mut res);
-        command_execute(CMD_TRANSFER_TO_DEVICE, &mut res);
-        command_execute(CMD_INV_TRANSFER_TO_DEVICE, &mut res);
-        assert!(res[3] == CMD_INV_TRANSFER_TO_DEVICE);
-        for i in 0u16..70u16 {
-            command_execute(host_buf[i], &mut res);
-            assert!(res[3] == host_buf[i]);
-        }
-        assert!(!command_in_transaction());
-
-        command_execute(CMD_STORE_LAYOUT_SETTINGS, &mut res);
-        assert!(res[0] == 70u8);
-        command_execute(CMD_COMMIT_LAYOUT_SETTINGS, &mut res);
-        assert!(res[0] == 70u8);
+    command_execute(CMD_SET_TRANSFER_SPACE, &mut res);
+    command_execute(0x00u8, &mut res);
+    command_execute(CMD_SET_TRANSFER_ADDRESS, &mut res);
+    command_execute(0x00u8, &mut res);
+    command_execute(CMD_SET_TRANSFER_HIGH_ADDRESS, &mut res);
+    command_execute(0x00u8, &mut res);
+    command_execute(CMD_SET_TRANSFER_LENGTH, &mut res);
+    command_execute(70u8, &mut res);
+    command_execute(CMD_TRANSFER_TO_DEVICE, &mut res);
+    command_execute(CMD_INV_TRANSFER_TO_DEVICE, &mut res);
+    assert!(res[3] == CMD_INV_TRANSFER_TO_DEVICE);
+    for i in 0u16..70u16 {
+        command_execute(host_buf[i], &mut res);
+        assert!(res[3] == host_buf[i]);
     }
+    assert!(!command_in_transaction());
+
+    command_execute(CMD_STORE_LAYOUT_SETTINGS, &mut res);
+    assert!(res[0] == 70u8);
+    command_execute(CMD_COMMIT_LAYOUT_SETTINGS, &mut res);
+    assert!(res[0] == 70u8);
     assert!(settings_get_analog(0u8) == 0x06u8);
     assert!(command_take_pending_commit());
     assert!(!command_take_pending_commit());
 
     // 3. Invalid transfer handshake returns 0xE0 and aborts transaction
-    critical {
-        command_execute(CMD_TRANSFER_TO_DEVICE, &mut res);
-        command_execute(0x00u8, &mut res); // wrong invite byte (expects 0x0B)
-        assert!(res[3] == 0xE0u8);
-        assert!(!command_in_transaction());
-    }
+    command_execute(CMD_TRANSFER_TO_DEVICE, &mut res);
+    command_execute(0x00u8, &mut res); // wrong invite byte (expects 0x0B)
+    assert!(res[3] == 0xE0u8);
+    assert!(!command_in_transaction());
 
     // 4. STORE_OPERATING_MODE sets deferred mode
     critical {
         SCRATCH_MEMORY[0] = 3u8;
-        command_execute(CMD_STORE_OPERATING_MODE, &mut res);
-        assert!(res[0] == 3u8 && res[3] == (CMD_STORE_OPERATING_MODE ^ 3u8));
     }
+    command_execute(CMD_STORE_OPERATING_MODE, &mut res);
+    assert!(res[0] == 3u8 && res[3] == (CMD_STORE_OPERATING_MODE ^ 3u8));
     let mut new_mode: u8 = 0u8;
     assert!(command_take_pending_mode(&mut new_mode));
     assert!(new_mode == 3u8);

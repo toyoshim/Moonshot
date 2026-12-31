@@ -27,9 +27,7 @@ fn handle_cdc_commands() {
     let n: u8 = cdc_device_recv(&mut CDC_RX_BUF);
     for i in 0u8..n {
         let cmd: u8 = CDC_RX_BUF[i as u16];
-        critical {
-            command_execute(cmd, &mut CDC_TX_BUF);
-        }
+        command_execute(cmd, &mut CDC_TX_BUF);
         if command_take_pending_commit() {
             let _ok: bool = settings_commit();
         }

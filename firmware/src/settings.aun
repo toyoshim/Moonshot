@@ -47,7 +47,7 @@ static mut SEQUENCE: [RapidSequence; 8] = [
 #[space(XData)]
 static mut FLASH_DATA: [u8; 144] = [0u8; 144];
 
-pub(crate) fn settings_load_rapid_fire_preset() {
+pub fn settings_load_rapid_fire_preset() {
     for i in 0u8..8u8 {
         let idx: u16 = i as u16;
         SEQUENCE[idx].pattern = RAPID_PATTERNS[idx];
@@ -92,14 +92,14 @@ fn load_map_preset_locked() {
     }
 }
 
-pub(crate) fn settings_load_preset() {
+pub fn settings_load_preset() {
     critical {
         load_map_preset_locked();
     }
     settings_load_rapid_fire_preset();
 }
 
-pub(crate) fn settings_init() {
+pub fn settings_init() {
     let _init_ok: bool = flash_init(FLASH_MAGIC, true);
     let mut valid: bool = false;
     critical {
@@ -117,7 +117,7 @@ pub(crate) fn settings_init() {
     settings_load_rapid_fire_preset();
 }
 
-pub(crate) fn settings_rapid_sync() {
+pub fn settings_rapid_sync() {
     for i in 1u8..8u8 {
         let idx: u16 = i as u16;
         let mut b: u8 = SEQUENCE[idx].bit << 1u8;
@@ -129,76 +129,73 @@ pub(crate) fn settings_rapid_sync() {
     }
 }
 
-pub(crate) fn settings_rapid_is_on(rapid_fire: u8) -> bool {
+pub fn settings_rapid_is_on(rapid_fire: u8) -> bool {
     let idx: u16 = (rapid_fire & 7u8) as u16;
     SEQUENCE[idx].active
 }
 
-pub(crate) fn settings_get_digital_map1(idx: u8) -> u8 {
+pub fn settings_get_digital_map1(idx: u8) -> u8 {
     let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16);
     critical {
         FLASH_DATA[off]
     }
 }
 
-pub(crate) fn settings_get_digital_map2(idx: u8) -> u8 {
+pub fn settings_get_digital_map2(idx: u8) -> u8 {
     let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16) +% 1u16;
     critical {
         FLASH_DATA[off]
     }
 }
 
-pub(crate) fn settings_get_digital_rapid(idx: u8) -> u8 {
+pub fn settings_get_digital_rapid(idx: u8) -> u8 {
     let off: u16 = 4u16 +% (((idx & 0x0Fu8) as u16) << 2u16) +% 2u16;
     critical {
         FLASH_DATA[off]
     }
 }
 
-pub(crate) fn settings_get_analog(idx: u8) -> u8 {
+pub fn settings_get_analog(idx: u8) -> u8 {
     let off: u16 = 68u16 +% ((idx as| u8 in 0..=5) as u16);
     critical {
         FLASH_DATA[off]
     }
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1036): Separate #[requires(di)]
-// *_locked accessors avoid emitting setb EA when called from command_execute
-// inside Gpio ISR or an outer critical block.
-// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) so
-// ISR-called accessors are not forced into main_roots by aun-mcs51.
-#[requires(di)]
 #[inline(always)]
-pub(crate) fn settings_load_map_locked(dst: &mut [u8]) {
-    for i in 0u8..SETTINGS_MAP_SIZE {
-        let idx: u16 = i as u16;
-        dst[idx] = FLASH_DATA[4u16 +% idx];
+pub fn settings_load_map(dst: &mut [u8]) {
+    critical {
+        for i in 0u8..SETTINGS_MAP_SIZE {
+            let idx: u16 = i as u16;
+            dst[idx] = FLASH_DATA[4u16 +% idx];
+        }
     }
 }
 
-#[requires(di)]
 #[inline(always)]
-pub(crate) fn settings_save_map_locked(src: &[u8]) {
-    for i in 0u8..SETTINGS_MAP_SIZE {
-        let idx: u16 = i as u16;
-        FLASH_DATA[4u16 +% idx] = src[idx];
+pub fn settings_save_map(src: &[u8]) {
+    critical {
+        for i in 0u8..SETTINGS_MAP_SIZE {
+            let idx: u16 = i as u16;
+            FLASH_DATA[4u16 +% idx] = src[idx];
+        }
     }
 }
 
-pub(crate) fn settings_load_mode() -> u8 {
+pub fn settings_load_mode() -> u8 {
     critical {
         FLASH_DATA[1]
     }
 }
 
-pub(crate) fn settings_commit_mode(new_mode: u8) {
+pub fn settings_commit_mode(new_mode: u8) {
     critical {
         FLASH_DATA[1] = new_mode;
         let _ok: bool = flash_write(4u16, &FLASH_DATA[0u16..4u16]);
     }
 }
 
-pub(crate) fn settings_commit() -> bool {
+pub fn settings_commit() -> bool {
     critical {
         flash_write(4u16, &FLASH_DATA)
     }
@@ -238,16 +235,12 @@ fn test_settings_preset_layout_and_roundtrip() {
 
     // Save/load map round-trip
     let mut buf: [u8; 70] = [0u8; 70];
-    critical {
-        settings_load_map_locked(&mut buf);
-    }
+    settings_load_map(&mut buf);
     assert!(buf[0] == 0x20u8 && buf[48] == 0x80u8 && buf[64] == 1u8 && buf[69] == 0xFFu8);
     buf[16] = 0xAAu8;
     buf[18] = 3u8;
     buf[64] = 5u8; // axis 1 with polarity inversion bit
-    critical {
-        settings_save_map_locked(&buf);
-    }
+    settings_save_map(&buf);
     assert!(settings_get_digital_map1(4u8) == 0xAAu8);
     assert!(settings_get_digital_rapid(4u8) == 3u8);
     assert!(settings_get_analog(0u8) == 5u8);

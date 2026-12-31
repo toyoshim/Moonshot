@@ -36,7 +36,7 @@ fn button_check(index: u16, data: &[u8], off: u16) -> bool {
     (data[byte] & (1u8 << bit)) != 0u8
 }
 
-pub(crate) fn analog_check(info: &HidInfo, data: &[u8], off: u16, index: u8) -> u16 {
+pub fn analog_check(info: &HidInfo, data: &[u8], off: u16, index: u8) -> u16 {
     let idx: u16 = (index as| u8 in 0..=5) as u16;
     let axis_bit: u16 = info.axis[idx];
     if axis_bit == 0xFFFFu16 {
@@ -83,7 +83,7 @@ pub(crate) fn analog_check(info: &HidInfo, data: &[u8], off: u16, index: u8) -> 
     0x8000u16
 }
 
-pub(crate) fn controller_reset(player: u8) {
+pub fn controller_reset(player: u8) {
     let p: u16 = (player & 1u8) as u16;
     let base: u16 = p * 6u16;
     for i in 0u16..6u16 {
@@ -98,7 +98,7 @@ pub(crate) fn controller_reset(player: u8) {
     }
 }
 
-pub(crate) fn controller_update(hub: u8, info: &HidInfo, data: &[u8], size: u16) {
+pub fn controller_update(hub: u8, info: &HidInfo, data: &[u8], size: u16) {
     let mut off: u16 = 0u16;
     if info.report_id != 0u8 {
         if size == 0u16 || info.report_id != data[0] {
@@ -213,38 +213,31 @@ pub(crate) fn controller_update(hub: u8, info: &HidInfo, data: &[u8], size: u16)
     }
 }
 
-pub(crate) fn controller_digital(player: u8) -> u16 {
+pub fn controller_digital(player: u8) -> u16 {
     let p: u16 = (player & 1u8) as u16;
     critical {
         DIGITAL[p]
     }
 }
 
-pub(crate) fn controller_analog(player: u8, index: u8) -> u16 {
+pub fn controller_analog(player: u8, index: u8) -> u16 {
     ANALOG[analog_slot(player, index)]
 }
 
-// TODO(https://github.com/toyoshim-i/aun/issues/1036): Separate #[requires(di)]
-// *_locked accessors avoid calling critical { ... } helpers from Gpio ISR or
-// outer critical blocks (which would silently emit setb EA).
-// TODO(https://github.com/toyoshim-i/aun/issues/1034): Kept pub(crate) so
-// ISR-only accessors are not forced into main_roots by aun-mcs51.
-#[requires(di)]
 #[inline(always)]
-pub(crate) fn controller_digital_locked(player: u8) -> u16 {
-    DIGITAL[(player & 1u8) as u16]
+pub fn controller_raw_digital(player: u8) -> u16 {
+    let p: u16 = (player & 1u8) as u16;
+    critical {
+        RAW_DIGITAL[p]
+    }
 }
 
-#[requires(di)]
 #[inline(always)]
-pub(crate) fn controller_raw_digital_locked(player: u8) -> u16 {
-    RAW_DIGITAL[(player & 1u8) as u16]
-}
-
-#[requires(di)]
-#[inline(always)]
-pub(crate) fn controller_raw_analog_locked(player: u8, index: u8) -> u16 {
-    RAW_ANALOG[analog_slot(player, index)]
+pub fn controller_raw_analog(player: u8, index: u8) -> u16 {
+    let slot: u16 = analog_slot(player, index);
+    critical {
+        RAW_ANALOG[slot]
+    }
 }
 
 #[test]
@@ -320,7 +313,7 @@ fn test_controller_update_mapping_hat_and_polarity() {
 
     // Raw digital: Up(0x8000) | Right(0x1000) | btn0(0x0800) | btn8(0x0008) = 0x9808
     // Note: Down came from axis1 (0xC000 > 0xA000), which updates d AFTER raw_data is built for dpad/hat!
-    let raw_d: u16 = critical { controller_raw_digital_locked(0u8) };
+    let raw_d: u16 = controller_raw_digital(0u8);
     assert!(raw_d == 0x9808u16);
 
     // Mapped digital: U(0x2000) | D(0x1000) | R(0x0400) | B1(0x0200) | btn8=entry12(0x8000) = 0xB600
@@ -332,13 +325,9 @@ fn test_controller_update_mapping_hat_and_polarity() {
 
     // Test polarity inversion bit (index | 4)
     let mut map: [u8; 70] = [0u8; 70];
-    critical {
-        settings_load_map_locked(&mut map);
-    }
+    settings_load_map(&mut map);
     map[65] = 0u8 | 4u8; // axis 1 -> ch 0 inverted
-    critical {
-        settings_save_map_locked(&map);
-    }
+    settings_save_map(&map);
     controller_update(0u8, &info, &pkt, 6u16);
     assert!(controller_analog(0u8, 0u8) == (0xFFFFu16 -% 0xC000u16));
 
