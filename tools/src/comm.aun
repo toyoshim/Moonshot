@@ -1,0 +1,89 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use layout_config::*;
+use platform::*;
+
+pub const COMM_MODE_MOONSHOT: u8 = 0u8;
+pub const COMM_MODE_MOONSHOT_SLOW: u8 = 1u8;
+pub const COMM_MODE_JOYPAD_MAPPER_Z: u8 = 2u8;
+
+pub static mut IO_CMD: [u8; 80] = [0u8; 80];
+pub static mut IO_RES: [u8; 326] = [0u8; 326];
+
+pub fn comm_mapper_connect(major: &mut u8, minor: &mut u8, patch: &mut u8) -> bool {
+    let raw: u16 = platform_mapper_detect();
+    if (raw & 0xFF00u16) == 0x5100u16 {
+        let feature: u8 = (raw & 0xFFu16) as u8;
+        *major = 1u8;
+        *minor = (feature >> 4u8) & 0x0Fu8;
+        *patch = feature & 0x0Fu8;
+        return true;
+    }
+    false
+}
+
+pub fn comm_mapper_load_config(cfg: &mut LayoutConfig) {
+    for i in 0u32..16u32 {
+        let data: u16 = platform_mapper_read(16u16 +% (i as u16));
+        cfg.digital[i].map1 = (data >> 8u16) as u8;
+        cfg.digital[i].map2 = (data & 0xFFu16) as u8;
+        cfg.digital[i].rapid_fire = 0u8;
+        cfg.digital[i].padding = 0u8;
+    }
+    for i in 0u32..6u32 {
+        cfg.analog[i] = (platform_mapper_read(48u16 +% (i as u16)) & 0xFFu16) as u8;
+    }
+}
+
+pub fn comm_mapper_save_config(commit: bool, cfg: &LayoutConfig) {
+    for i in 0u32..16u32 {
+        let data: u16 = ((cfg.digital[i].map1 as u16) << 8u16) | (cfg.digital[i].map2 as u16);
+        platform_mapper_write(16u16 +% (i as u16), data);
+    }
+    for i in 0u32..6u32 {
+        platform_mapper_write(48u16 +% (i as u16), cfg.analog[i] as u16);
+    }
+    if commit {
+        platform_mapper_commit();
+    }
+}
+
+pub fn comm_mapper_get_status(status: &mut LayoutStatus) {
+    let data: u16 = platform_mapper_read(96u16) ^ 0xFFFFu16;
+    let mut analog: [u8; 4] = [0u8; 4];
+    for i in 0u32..4u32 {
+        analog[i] = (platform_mapper_read(104u16 +% (i as u16)) & 0xFFu16) as u8;
+    }
+    status.cyber_map[0u32] = (((data >> 2u16) as u8) & 0xFCu8)
+        | (((data >> 14u16) as u8) & 0x03u8)
+        | (((data << 4u16) as u8) & 0xC0u8);
+    status.cyber_map[1u32] = (analog[1u32] >> 4u8) | (analog[0u32] & 0xF0u8);
+    status.cyber_map[2u32] = (analog[3u32] >> 4u8) | (analog[2u32] & 0xF0u8);
+    status.cyber_map[3u32] = (analog[1u32] & 0x0Fu8) | (analog[0u32] << 4u8);
+    status.cyber_map[4u32] = (analog[3u32] & 0x0Fu8) | (analog[2u32] << 4u8);
+    status.cyber_map[5u32] = (((data >> 2u16) as u8) & 0xC0u8)
+        | (((data << 2u16) as u8) & 0x30u8)
+        | (((data >> 10u16) as u8) & 0x0Fu8);
+
+    let raw_d: u16 = platform_mapper_read(64u16);
+    status.raw_digital[0u32] = (raw_d >> 8u16) as u8;
+    status.raw_digital[1u32] = (raw_d & 0xFFu16) as u8;
+    for i in 0u32..6u32 {
+        status.raw_analog[i] = (platform_mapper_read(72u16 +% (i as u16)) & 0xFFu16) as u8;
+    }
+}
+
+pub fn comm_get_layout_mode(mode: u8) -> u8 {
+    if mode == COMM_MODE_JOYPAD_MAPPER_Z {
+        return (platform_mapper_read(0u16) & 0xFFu16) as u8;
+    }
+    0u8
+}
+
+pub fn comm_set_layout_mode(mode: u8, layout_mode: u8) {
+    if mode == COMM_MODE_JOYPAD_MAPPER_Z {
+        platform_mapper_write(0u16, layout_mode as u16);
+    }
+}

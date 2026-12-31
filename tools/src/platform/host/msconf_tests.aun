@@ -1,0 +1,153 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Host integration tests for `msconf.aun` (run via `aun test tools/aun.toml`).
+
+use comm::*;
+use mscmd::*;
+use msconf::*;
+use platform::*;
+
+#[test]
+fn test_msconf_moonshot_connect_edit_save_and_quit() {
+    host_reset();
+    msconf_start();
+    assert!(!msconf_is_done());
+
+    // Step 1: Init -> ConnectFast (queues GET_VERSION)
+    msconf_step();
+    assert!(msconf_io_pending() && msconf_io_len() == 1u8 && IO_CMD[0u32] == 0x00u8);
+    IO_RES[6u32] = 2u8; IO_RES[7u32] = 0u8; IO_RES[8u32] = 0u8; IO_RES[9u32] = 2u8;
+    msconf_io_complete(0u32);
+
+    // Step 2: ConnectFast -> LoadingConfig (queues 28-byte load config)
+    msconf_step();
+    assert!(msconf_test_comm_mode() == COMM_MODE_MOONSHOT);
+    assert!(msconf_test_version_major() == 2u8 && msconf_test_version_minor() == 0u8 && msconf_test_version_patch() == 0u8);
+    assert!(msconf_io_pending() && msconf_io_len() == 28u8);
+
+    // Respond with 70 zero bytes (valid XOR checksum 0)
+    IO_RES[6u32] = 0x46u8; IO_RES[7u32] = 0u8; IO_RES[8u32] = 0u8; IO_RES[9u32] = 0x12u8 ^ 0x46u8;
+    let mut loff: u32 = 10u32;
+    let mut k: u32 = 1u32;
+    while k < 10u32 {
+        let c: u8 = IO_CMD[k];
+        IO_RES[loff] = c; IO_RES[loff +% 1u32] = c; IO_RES[loff +% 2u32] = c; IO_RES[loff +% 3u32] = 0u8;
+        loff = loff +% 4u32;
+        if c != 0xF5u8 {
+            k = k +% 1u32;
+            let a: u8 = IO_CMD[k];
+            IO_RES[loff] = a; IO_RES[loff +% 1u32] = a; IO_RES[loff +% 2u32] = a; IO_RES[loff +% 3u32] = a;
+            loff = loff +% 4u32;
+        }
+        k = k +% 1u32;
+    }
+    for j in 0u32..72u32 {
+        IO_RES[loff +% j] = 0u8;
+    }
+    msconf_io_complete(0u32);
+
+    // Step 3: LoadingConfig -> Running (renders screen)
+    msconf_step();
+    assert!(HOST_STDOUT_LEN > 1000u32);
+    assert!(msconf_test_cursor_x() == 0u8 && msconf_test_cursor_y() == 0u8 && !msconf_test_dirty());
+
+    // Step 4: Press Space (group 6 bit 0x20) to flip row 0 col 0 (Up -> map1 |= 0x20)
+    HOST_BITSNS[6u32] = 0x20u8;
+    msconf_step();
+    assert!(msconf_test_dirty());
+    assert!(msconf_test_digital_map1(0u8) == 0x20u8);
+    // Live save triggered (80-byte transfer)
+    assert!(msconf_io_pending() && msconf_io_len() == 80u8);
+    let mut soff: u32 = 6u32;
+    let mut i: u32 = 0u32;
+    while i < 10u32 {
+        let c: u8 = IO_CMD[i];
+        IO_RES[soff] = c; IO_RES[soff +% 1u32] = c; IO_RES[soff +% 2u32] = c; IO_RES[soff +% 3u32] = 0u8;
+        soff = soff +% 4u32;
+        i = i +% 1u32;
+        let a: u8 = IO_CMD[i];
+        IO_RES[soff] = a; IO_RES[soff +% 1u32] = a; IO_RES[soff +% 2u32] = a; IO_RES[soff +% 3u32] = a;
+        soff = soff +% 4u32;
+        i = i +% 1u32;
+    }
+    while i < 80u32 {
+        let b: u8 = IO_CMD[i];
+        IO_RES[soff] = b; IO_RES[soff +% 1u32] = b; IO_RES[soff +% 2u32] = b; IO_RES[soff +% 3u32] = b;
+        soff = soff +% 4u32;
+        i = i +% 1u32;
+    }
+    msconf_io_complete(0u32);
+    msconf_step(); // SavingData -> StoringLayout (0x11)
+    assert!(msconf_io_pending() && msconf_io_len() == 1u8 && IO_CMD[0u32] == 0x11u8);
+    IO_RES[6u32] = 0x46u8; IO_RES[7u32] = 0u8; IO_RES[8u32] = 0u8; IO_RES[9u32] = 0x11u8 ^ 0x46u8;
+    msconf_io_complete(0u32);
+    msconf_step(); // StoringLayout -> Running (flip doesn't commit)
+
+    // Release Space, press Q (group 2 bit 0x02) -> dirty prompt -> press N (group 5 bit 0x80) -> Done!
+    HOST_BITSNS[6u32] = 0u8;
+    msconf_step(); // queues GetStatus(3)
+    assert!(msconf_io_pending() && msconf_io_len() == 3u8);
+    msconf_io_complete(1u32);
+    msconf_step(); // PollingStatus -> Running
+
+    HOST_BITSNS[2u32] = 0x02u8; // Q
+    msconf_step();
+    assert!(msconf_test_commit_or_quit());
+    assert!(msconf_io_pending() && msconf_io_len() == 3u8);
+    msconf_io_complete(1u32);
+    msconf_step();
+
+    HOST_BITSNS[2u32] = 0u8;
+    HOST_BITSNS[5u32] = 0x80u8; // N
+    msconf_step();
+    assert!(msconf_is_done());
+    assert!(msconf_exit_code() == 0u8);
+    assert!(HOST_KFLUSH_COUNT == 1u32);
+}
+
+#[test]
+fn test_msconf_joypad_mapper_z_fallback_and_navigation() {
+    host_reset();
+    HOST_MAPPER_FEATURE = 0x5123u16; // Mapper Z v1.02.3
+    HOST_MAPPER_MEM[0u32] = 2u16;    // Initial layout mode: Cyber
+    HOST_MAPPER_MEM[16u32] = 0x2000u16;
+    HOST_MAPPER_MEM[48u32] = 0x01u16;
+
+    msconf_start();
+    msconf_step(); // Init -> ConnectFast
+    msconf_io_complete(1u32);
+    msconf_step(); // ConnectFast -> ConnectSlow
+    assert!(HOST_TIMEOUT == MS_SLOW_TIMEOUT);
+    msconf_io_complete(1u32);
+    msconf_step(); // ConnectSlow -> Mapper Z detected -> Running!
+    assert!(msconf_test_comm_mode() == COMM_MODE_JOYPAD_MAPPER_Z);
+    assert!(msconf_test_version_major() == 1u8 && msconf_test_version_minor() == 2u8 && msconf_test_version_patch() == 3u8);
+    assert!(msconf_test_label_type() == 2u8);
+    assert!(msconf_test_digital_map1(0u8) == 0x20u8 && msconf_test_analog(0u8) == 0x01u8);
+
+    // Up wraps from row 0 to analog row 21
+    HOST_BITSNS[7u32] = 0x10u8; // Up
+    msconf_step();
+    assert!(msconf_test_cursor_y() == 21u8 && msconf_test_cursor_x() == 0u8);
+
+    // Release Up, press Space to flip analog[5] polarity bit 4, then S to commit!
+    HOST_BITSNS[7u32] = 0u8;
+    msconf_step();
+    HOST_BITSNS[6u32] = 0x20u8; // Space
+    msconf_step();
+    assert!(msconf_test_analog(5u8) == 0x04u8);
+    assert!(HOST_MAPPER_MEM[53u32] == 0x04u16);
+
+    HOST_BITSNS[6u32] = 0u8;
+    HOST_BITSNS[3u32] = 0x80u8; // S
+    msconf_step();
+    assert!(!msconf_test_dirty() && HOST_MAPPER_COMMIT_COUNT == 1u32);
+
+    // Press Q (clean -> immediate quit)
+    HOST_BITSNS[3u32] = 0u8;
+    HOST_BITSNS[2u32] = 0x02u8; // Q
+    msconf_step();
+    assert!(msconf_is_done() && msconf_exit_code() == 0u8);
+}

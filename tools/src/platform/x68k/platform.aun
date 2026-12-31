@@ -1,0 +1,125 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Sharp X68000 (Human68k / m68k) platform layer using Aun's bundled lib/m68k.
+
+target x68000 : m68k {
+    space Ram @ 0x000000..0x1FFFFF;
+    stack UserStack @ 0x000000..0x003FFF;
+}
+
+mod m68k {
+    include!("../../../../firmware/chlib/third_party/aun/lib/m68k/mod.aun");
+}
+
+use m68k::x68k::dos;
+use m68k::x68k::iocs;
+use utf8_sjis::*;
+
+// 8255 PPI joystick port 1 MMIO ($00E9A001 Port A, $00E9A007 Control)
+// Accessed directly inside x68k_ms_comm's cycle-exact 68000 inline assembly.
+
+// X68000 Z Joypad Mapper Z MMIO
+volatile static mut MAPPER_FEATURE: u16 @ 0x00ECD000;
+volatile static mut MAPPER_ADDRESS: u16 @ 0x00ECD002;
+volatile static mut MAPPER_DATA: u16 @ 0x00ECD004;
+volatile static mut MAPPER_COMMIT: u16 @ 0x00ECD006;
+
+static mut SJIS_BUF: [u8; 1024] = [0u8; 1024];
+static mut MS_TIMEOUT: u16 = 800u16;
+
+pub fn x68k_super_enter() -> i32 {
+    dos::super_mode(0u32)
+}
+
+pub fn x68k_super_leave(ssp: i32) {
+    if ssp > 0i32 {
+        let _ = dos::super_mode(ssp as u32);
+    }
+}
+
+fn write_handle(handle: u16, data: &[u8]) {
+    let sj_len: u32 = utf8_to_sjis_crlf(data, &mut SJIS_BUF);
+    if sj_len > 0u32 {
+        let ptr: u32 = addr_of(SJIS_BUF[0u16]) as u32;
+        let _ = dos::write(handle, ptr, sj_len);
+    }
+}
+
+pub fn platform_write_stdout(data: &[u8]) {
+    write_handle(1u16, data);
+}
+
+pub fn platform_write_stderr(data: &[u8]) {
+    write_handle(2u16, data);
+}
+
+pub fn platform_bitsns(group: u8) -> u8 {
+    iocs::bitsns(group)
+}
+
+pub fn platform_kflush() {
+    // DOS _KFLUSH ($FF0C), mode 0: flush key buffer.
+    unsafe {
+        asm!(
+            "clr.w -(sp)\n.word $FF0C\naddq.l #2, sp",
+            clobbers(d0)
+        );
+    }
+}
+
+pub fn platform_ms_set_timeout(timeout: u16) {
+    MS_TIMEOUT = timeout;
+}
+
+pub fn platform_queue_comm(_cmd: &[u8], _res: &mut [u8]) {
+    // Synchronous driver in main_x68k.aun checks msconf_io_pending().
+}
+
+pub fn platform_mapper_detect() -> u16 {
+    MAPPER_FEATURE
+}
+
+pub fn platform_mapper_read(addr: u16) -> u16 {
+    MAPPER_ADDRESS = addr;
+    MAPPER_DATA
+}
+
+pub fn platform_mapper_write(addr: u16, val: u16) {
+    MAPPER_ADDRESS = addr;
+    MAPPER_DATA = val;
+}
+
+pub fn platform_mapper_commit() {
+    MAPPER_COMMIT = 1u16;
+}
+
+// Extended CyberStick protocol over Sharp X68000 8255 PPI ($E9A001/$E9A007).
+// Cycle-exact 68000 inline assembly matching legacy tools/mslib.has timing:
+//   - REQ LOW trigger hold: ~142 cycles (~14.2 us @ 10 MHz, vs mslib.has 14.6 us)
+//   - LH / ACK poll loop: 30 cycles/iter (3.0 us @ 10 MHz) with 26-cycle edge exit
+//     (faster worst-case ACK->next-REQ turnaround than mslib.has: 11.8 us vs 14.0 us).
+pub fn x68k_ms_comm(len: u8, cmd: &[u8], res: &mut [u8]) -> u32 {
+    let cmd_ptr: u32 = if len > 0u8 {
+        addr_of(cmd[0u16]) as u32
+    } else {
+        0u32
+    };
+    let res_ptr: u32 = addr_of(res[0u16]) as u32;
+    let len32: u32 = len as u32;
+    let timeout32: u32 = MS_TIMEOUT as u32;
+    let mut err: u32 = 0u32;
+    unsafe {
+        asm!(
+            "move.w sr, -(sp)\nmovem.l d3-d6/a2, -(sp)\nori.w #$0700, sr\nmovea.l d0, a2\nmove.w d2, d6\nmovea.l #$00E9A001, a0\nmove.b #$09, 6(a0)\nmove.b #$08, 6(a0)\nmoveq #0, d0\ntst.b d1\nbne __ms_ext\nmove.w #$0FFF, d0\nbra __ms_prep\n__ms_ext:\nmove.w #$0A00, d0\nmove.b (a1)+, d0\n__ms_prep:\nlsl.w #4, d0\nmoveq #5, d5\nmoveq #4, d3\n__ms_req_pad:\ndbra d3, __ms_req_pad\n__ms_loop:\nlsl.w #1, d0\nbcc __ms_lo_req0\nmove.b #$09, 6(a0)\nbra __ms_lo_lh\n__ms_lo_req0:\nmove.b #$08, 6(a0)\n__ms_lo_lh:\nbtst #5, (a0)\nbeq __ms_lo_lh_ok\ndbra d2, __ms_lo_lh\nbra __ms_timeout\n__ms_lo_lh_ok:\nmove.w d6, d2\n__ms_lo_ack:\nbtst #6, (a0)\nbeq __ms_lo_ack_ok\ndbra d2, __ms_lo_ack\nbra __ms_timeout\n__ms_lo_ack_ok:\nmove.w d6, d2\nmove.b (a0), d3\nlsl.b #4, d3\nandi.b #$F0, d3\nlsl.w #1, d0\nbcc __ms_hi_req0\nmove.b #$09, 6(a0)\nbra __ms_hi_lh\n__ms_hi_req0:\nmove.b #$08, 6(a0)\n__ms_hi_lh:\nbtst #5, (a0)\nbne __ms_hi_lh_ok\ndbra d2, __ms_hi_lh\nbra __ms_timeout\n__ms_hi_lh_ok:\nmove.w d6, d2\n__ms_hi_ack:\nbtst #6, (a0)\nbeq __ms_hi_ack_ok\ndbra d2, __ms_hi_ack\nbra __ms_timeout\n__ms_hi_ack_ok:\nmove.w d6, d2\nmove.b (a0), d4\nandi.b #$0F, d4\nor.b d3, d4\nmove.b d4, (a2)+\ndbra d5, __ms_loop\ntst.b d1\nbeq __ms_success\nsubq.b #1, d1\ntst.b d1\nbne __ms_next_cmd\nmove.b #$FF, d0\nbra __ms_next_go\n__ms_next_cmd:\nmove.b (a1)+, d0\n__ms_next_go:\nlsl.w #8, d0\nmoveq #3, d5\nbra __ms_loop\n__ms_success:\n__ms_end_lh:\nbtst #5, (a0)\nbeq __ms_end_ok\ndbra d2, __ms_end_lh\nbra __ms_timeout\n__ms_end_ok:\nmoveq #0, d0\n__ms_return:\nmove.b #$09, 6(a0)\nmovem.l (sp)+, d3-d6/a2\nmove.w (sp)+, sr\nbra __ms_done\n__ms_timeout:\nmoveq #1, d0\nbra __ms_return\n__ms_done:",
+            in("d0") res_ptr,
+            in("d1") len32,
+            in("d2") timeout32,
+            in("a1") cmd_ptr,
+            out("d0") err,
+            clobbers(d1, d2, a0, a1)
+        );
+    }
+    err
+}

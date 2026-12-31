@@ -1,0 +1,1068 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use comm::*;
+use layout_config::*;
+use mscmd::*;
+use platform::*;
+
+pub const MSCONF_VERSION_MAJOR: u8 = 2u8;
+pub const MSCONF_VERSION_MINOR: u8 = 0u8;
+pub const MSCONF_VERSION_PATCH: u8 = 0u8;
+
+const CURSOR_DIGITAL_Y_MAX: u8 = 15u8;
+const CURSOR_ANALOG_Y_MIN: u8 = 16u8;
+const CURSOR_ANALOG_Y_MAX: u8 = 21u8;
+const CURSOR_DIGITAL_X_MAX: u8 = 14u8;
+const CURSOR_ANALOG_X_MAX: u8 = 4u8;
+
+const SAVE_KIND_FLIP: u8 = 0u8;
+const SAVE_KIND_COMMIT: u8 = 1u8;
+const SAVE_KIND_COMMIT_QUIT: u8 = 2u8;
+
+const DIGITAL_XS: [u8; 15] = [
+    18u8, 21u8, 24u8, 27u8, 33u8, 36u8, 42u8, 45u8, 48u8, 54u8, 57u8, 60u8, 66u8, 69u8, 80u8,
+];
+const ANALOG_XS: [u8; 5] = [75u8, 77u8, 80u8, 83u8, 86u8];
+const DIGITAL_WIDTHS: [u8; 15] = [
+    2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 5u8,
+];
+const ANALOG_WIDTHS: [u8; 5] = [1u8, 2u8, 2u8, 2u8, 2u8];
+
+static mut OUT_BUF: [u8; 512] = [0u8; 512];
+static mut OUT_LEN: u16 = 0u16;
+static mut ERR_BUF: [u8; 160] = [0u8; 160];
+static mut ERR_LEN: u16 = 0u16;
+
+static mut COMM_MODE: u8 = COMM_MODE_MOONSHOT;
+static mut VERSION_MAJOR: u8 = 0u8;
+static mut VERSION_MINOR: u8 = 0u8;
+static mut VERSION_PATCH: u8 = 0u8;
+static mut CONFIG: LayoutConfig = LayoutConfig { .. };
+static mut LAST_STATUS: LayoutStatus = LayoutStatus { .. };
+static mut LAST_OUTPUT_MAP1: u8 = 0u8;
+
+static mut LABEL_TYPE: u8 = 0u8;
+static mut CURSOR_Y: u8 = 0u8;
+static mut CURSOR_X: u8 = 0u8;
+static mut CURSOR_ANALOG_X: u8 = 0u8;
+static mut CURSOR_DIGITAL_X: u8 = 0u8;
+static mut DIRTY: bool = false;
+static mut COMMIT_OR_QUIT: bool = false;
+static mut PREV_BITSNS: u16 = 0u16;
+static mut EXIT_CODE: u8 = 0u8;
+static mut SAVE_KIND: u8 = SAVE_KIND_FLIP;
+
+// Non-blocking I/O handshake flags shared with the host/platform driver.
+static mut IO_WAITING: bool = false;
+static mut IO_RESULT_READY: bool = false;
+static mut IO_RESULT_ERR: u32 = 0u32;
+static mut IO_PENDING_LEN: u8 = 0u8;
+
+// ---------------------------------------------------------------------------
+// Buffered stdout / stderr formatting (no libc printf/sprintf dependency)
+// ---------------------------------------------------------------------------
+
+fn out_flush() {
+    if OUT_LEN > 0u16 {
+        platform_write_stdout(&OUT_BUF[0u16..OUT_LEN]);
+        OUT_LEN = 0u16;
+    }
+}
+
+fn out_byte(b: u8) {
+    if OUT_LEN >= 512u16 {
+        out_flush();
+    }
+    OUT_BUF[OUT_LEN as u32] = b;
+    OUT_LEN = OUT_LEN +% 1u16;
+}
+
+fn out_str(s: &const [u8]) {
+    let n: u32 = s.len() as u32;
+    // Flush before appending if this string would overflow OUT_BUF so multi-byte
+    // UTF-8 sequences and ANSI escape sequences are never split across flushes.
+    if n <= 512u32 && (OUT_LEN as u32) +% n > 512u32 {
+        out_flush();
+    }
+    for i in 0u32..n {
+        out_byte(s[i]);
+    }
+}
+
+fn out_dec_u8(v: u8) {
+    if v >= 100u8 {
+        out_byte(b'0' +% (v / 100u8));
+        out_byte(b'0' +% ((v / 10u8) % 10u8));
+        out_byte(b'0' +% (v % 10u8));
+    } else if v >= 10u8 {
+        out_byte(b'0' +% (v / 10u8));
+        out_byte(b'0' +% (v % 10u8));
+    } else {
+        out_byte(b'0' +% v);
+    }
+}
+
+fn out_dec2_u8(v: u8) {
+    out_byte(b'0' +% ((v / 10u8) % 10u8));
+    out_byte(b'0' +% (v % 10u8));
+}
+
+fn hex_nibble(n: u8) -> u8 {
+    let v: u8 = n & 0x0Fu8;
+    if v < 10u8 {
+        b'0' +% v
+    } else {
+        (b'a' +% v) -% 10u8
+    }
+}
+
+fn out_hex2_u8(v: u8) {
+    out_byte(hex_nibble(v >> 4u8));
+    out_byte(hex_nibble(v));
+}
+
+fn out_esc_pos(y: u8, x: u8) {
+    out_byte(0x1Bu8);
+    out_byte(b'[');
+    out_dec_u8(y);
+    out_byte(b';');
+    out_dec_u8(x);
+    out_byte(b'H');
+}
+
+fn out_esc_right(n: u8) {
+    out_byte(0x1Bu8);
+    out_byte(b'[');
+    out_dec_u8(n);
+    out_byte(b'C');
+}
+
+fn err_flush() {
+    if ERR_LEN > 0u16 {
+        platform_write_stderr(&ERR_BUF[0u16..ERR_LEN]);
+        ERR_LEN = 0u16;
+    }
+}
+
+fn err_byte(b: u8) {
+    if ERR_LEN >= 160u16 {
+        err_flush();
+    }
+    ERR_BUF[ERR_LEN as u32] = b;
+    ERR_LEN = ERR_LEN +% 1u16;
+}
+
+fn err_str(s: &const [u8]) {
+    let n: u32 = s.len() as u32;
+    for i in 0u32..n {
+        err_byte(s[i]);
+    }
+}
+
+fn err_dec_u8(v: u8) {
+    if v >= 100u8 {
+        err_byte(b'0' +% (v / 100u8));
+        err_byte(b'0' +% ((v / 10u8) % 10u8));
+        err_byte(b'0' +% (v % 10u8));
+    } else if v >= 10u8 {
+        err_byte(b'0' +% (v / 10u8));
+        err_byte(b'0' +% (v % 10u8));
+    } else {
+        err_byte(b'0' +% v);
+    }
+}
+
+fn err_dec2_u8(v: u8) {
+    err_byte(b'0' +% ((v / 10u8) % 10u8));
+    err_byte(b'0' +% (v % 10u8));
+}
+
+// ---------------------------------------------------------------------------
+// Screen & UI rendering
+// ---------------------------------------------------------------------------
+
+fn show_label(kind: u8) {
+    out_esc_pos(3u8, 9u8);
+    // NOTE: Use byte string literals (b"...") for UTF-8 non-ASCII strings because
+    // Aun's lex_string() currently widens each raw byte via `other as char` into UTF-8.
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        match kind {
+            0u8 => out_str(b"Legacy>│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
+            1u8 => out_str(b"Std2B >│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
+            2u8 => out_str(b"Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2"),
+            3u8 => out_str(b"MagPad>│ ↑ ↓ ← → │       │ Ａ Ｂ Ｃ │ Ｄ Ｌ Ｒ │       │              "),
+            4u8 => out_str(b" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              "),
+            _   => out_str(b" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              "),
+        }
+    } else {
+        match kind {
+            0u8 => out_str(b"Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2"),
+            1u8 => out_str(b" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              "),
+            2u8 => out_str(b" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              "),
+            _   => out_str(b"NORMAL>│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ    │          │       │              "),
+        }
+    }
+    comm_set_layout_mode(COMM_MODE, kind);
+}
+
+fn show_cursor(active: bool) {
+    let x: u8 = if CURSOR_Y > CURSOR_DIGITAL_Y_MAX {
+        ANALOG_XS[CURSOR_X as u32]
+    } else {
+        DIGITAL_XS[CURSOR_X as u32]
+    };
+    let w: u8 = if CURSOR_Y > CURSOR_DIGITAL_Y_MAX {
+        ANALOG_WIDTHS[CURSOR_X as u32]
+    } else {
+        DIGITAL_WIDTHS[CURSOR_X as u32]
+    };
+    out_esc_pos(7u8 +% CURSOR_Y, x);
+    if active {
+        out_byte(b'[');
+        out_esc_right(w);
+        out_byte(b']');
+    } else {
+        out_byte(b' ');
+        out_esc_right(w);
+        out_byte(b' ');
+    }
+}
+
+fn show_button(y: u8, x: u8, active: bool) {
+    out_esc_pos(y, x);
+    if active {
+        out_str(b"●");
+    } else {
+        out_str(b"○");
+    }
+}
+
+fn show_value(y: u8, x: u8, val: u8) {
+    out_esc_pos(y, x);
+    out_hex2_u8(val);
+}
+
+fn show_rapid_fire(y: u8, x: u8, mode: u8) {
+    out_esc_pos(y, x);
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        out_str(" N/A ");
+    } else {
+        match mode & 7u8 {
+            0u8 => out_str(" OFF "),
+            1u8 => out_str(" 30/s"),
+            2u8 => out_str(" 20/s"),
+            3u8 => out_str(" 15/s"),
+            4u8 => out_str(" 12/s"),
+            5u8 => out_str(" 10/s"),
+            6u8 => out_str("8.6/s"),
+            _   => out_str("7.5/s"),
+        }
+    }
+}
+
+fn show_version() {
+    out_esc_pos(27u8, 66u8);
+    out_dec_u8(MSCONF_VERSION_MAJOR);
+    out_byte(b'.');
+    out_dec2_u8(MSCONF_VERSION_MINOR);
+    out_byte(b'.');
+    out_dec_u8(MSCONF_VERSION_PATCH);
+
+    out_esc_pos(28u8, 66u8);
+    out_dec_u8(VERSION_MAJOR);
+    out_byte(b'.');
+    out_dec2_u8(VERSION_MINOR);
+    out_byte(b'.');
+    out_dec_u8(VERSION_PATCH);
+}
+
+fn show_status(msg: &const [u8]) {
+    let len: u8 = msg.len() as u8;
+    out_esc_pos(30u8, 88u8 -% len);
+    out_str("\x1b[1K");
+    out_str(msg);
+    out_flush();
+}
+
+fn show_save_result(err: u8) {
+    if err == 0u8 {
+        show_status("Save Layout to Device ... Done");
+    } else {
+        let digits: u8 = if err >= 100u8 {
+            3u8
+        } else if err >= 10u8 {
+            2u8
+        } else {
+            1u8
+        };
+        let total_len: u8 = 32u8 +% digits; // "Save Layout to Device ... Error " (32) + digits
+        out_esc_pos(30u8, 88u8 -% total_len);
+        out_str("\x1b[1KSave Layout to Device ... Error ");
+        out_dec_u8(err);
+        out_flush();
+    }
+}
+
+fn show_digital(i: u8) {
+    let idx: u32 = i as u32;
+    let y: u8 = 7u8 +% i;
+    let m1: u8 = CONFIG.digital[idx].map1;
+    let m2: u8 = CONFIG.digital[idx].map2;
+    show_button(y, 19u8, (m1 & 0x20u8) != 0u8); // Up
+    show_button(y, 22u8, (m1 & 0x10u8) != 0u8); // Down
+    show_button(y, 25u8, (m1 & 0x08u8) != 0u8); // Left
+    show_button(y, 28u8, (m1 & 0x04u8) != 0u8); // Right
+    show_button(y, 34u8, (m1 & 0x40u8) != 0u8); // Select
+    show_button(y, 37u8, (m1 & 0x80u8) != 0u8); // Start
+    show_button(y, 43u8, (m1 & 0x02u8) != 0u8); // 1
+    show_button(y, 46u8, (m1 & 0x01u8) != 0u8); // 2
+    show_button(y, 49u8, (m2 & 0x80u8) != 0u8); // 3
+    show_button(y, 55u8, (m2 & 0x40u8) != 0u8); // 4
+    show_button(y, 58u8, (m2 & 0x20u8) != 0u8); // 5
+    show_button(y, 61u8, (m2 & 0x10u8) != 0u8); // 6
+    show_button(y, 67u8, (m2 & 0x08u8) != 0u8); // 7
+    show_button(y, 70u8, (m2 & 0x04u8) != 0u8); // 8
+    show_rapid_fire(y, 81u8, CONFIG.digital[idx].rapid_fire);
+}
+
+fn show_analog(i: u8) {
+    let val: u8 = CONFIG.analog[i as u32];
+    let dst_ch: u8 = val & 0xFBu8;
+    let neg: bool = (val & 4u8) != 0u8;
+    out_esc_pos(23u8 +% i, 76u8);
+    if neg {
+        out_byte(b'-');
+    } else {
+        out_byte(b'+');
+    }
+    for ch in 0u8..4u8 {
+        out_byte(b' ');
+        if dst_ch == ch {
+            out_str(b"●");
+        } else {
+            out_str(b"○");
+        }
+    }
+}
+
+fn show_config() {
+    for i in 0u8..16u8 {
+        show_digital(i);
+    }
+    for i in 0u8..6u8 {
+        show_analog(i);
+    }
+}
+
+fn print_screen_line(s: &const [u8]) {
+    out_esc_right(5u8);
+    out_str(s);
+    out_byte(0x0Au8);
+}
+
+fn print_digital_row(prefix: &const [u8]) {
+    out_esc_right(5u8);
+    out_str(prefix);
+    out_str(b"│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │       OFF     ┃\n");
+}
+
+fn screen_setup() {
+    out_str("\x1b[>5h\x1b[2J");
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        print_screen_line("                          * X68000 Z Layout Configurations *                          ");
+    } else {
+        print_screen_line("                          * Moonshot Layout Configurations *                          ");
+    }
+    print_screen_line(b"┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓");
+    print_screen_line(b"┃<      >│             │       │          │          │       │               ┃");
+    print_screen_line(b"┃[OUTPUT]│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │   00 00 00 00 ┃");
+    print_screen_line(b"┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫");
+    print_screen_line(b"┃[INPUT] │                   Layout Map Matrix                   │   RAPID FIRE  ┃");
+    print_digital_row(b"┃  ↑  ○");
+    print_digital_row(b"┃  ↓  ○");
+    print_digital_row(b"┃  ←  ○");
+    print_digital_row(b"┃  →  ○");
+    print_digital_row(b"┃ Dig1 ○");
+    print_digital_row(b"┃ Dig2 ○");
+    print_digital_row(b"┃ Dig3 ○");
+    print_digital_row(b"┃ Dig4 ○");
+    print_digital_row(b"┃ Dig5 ○");
+    print_digital_row(b"┃ Dig6 ○");
+    print_digital_row(b"┃ Dig7 ○");
+    print_digital_row(b"┃ Dig8 ○");
+    print_digital_row(b"┃ Dig9 ○");
+    print_digital_row(b"┃ DigA ○");
+    print_digital_row(b"┃ DigB ○");
+    print_digital_row(b"┃ DigC ○");
+    print_screen_line(b"┃ Ana1 00│                                                       │ + ○ ○ ○ ○ ┃");
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        print_screen_line(b"┃ Ana2 00│ L: Layout Mode (Legacy/Std2B/Cyber/Mag.Pad/CPSF/MD6B) │ + ○ ○ ○ ○ ┃");
+    } else {
+        print_screen_line(b"┃ Ana2 00│ L: Label Switch (Cyber/CPSF/MD6B)                     │ + ○ ○ ○ ○ ┃");
+    }
+    print_screen_line(b"┃ Ana3 00│ S: Save to Device                                     │ + ○ ○ ○ ○ ┃");
+    print_screen_line(b"┃ Ana4 00│ Q: Quit                                               │ + ○ ○ ○ ○ ┃");
+    print_screen_line(b"┃ Ana5 00│                             MsConfig Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
+    print_screen_line(b"┃ Ana6 00│                             Firmware Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
+    print_screen_line(b"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛");
+
+    LABEL_TYPE = comm_get_layout_mode(COMM_MODE);
+    show_label(LABEL_TYPE);
+    show_version();
+    show_config();
+    show_cursor(true);
+    show_status("Welcome to Controller Layout Configurations!");
+}
+
+fn render_status_diff(status: &LayoutStatus) {
+    // Calculate cooked d-pad data as CyberStick doesn't send them.
+    let input_map: u16 = ((status.raw_digital[0u32] as u16) << 8u16)
+        | (status.raw_digital[1u32] as u16);
+    let mut output_map1: u8 = 0u8;
+    for i in 0u32..16u32 {
+        let mask: u16 = 0x8000u16 >> (i as u16);
+        if (input_map & mask) != 0u16 {
+            output_map1 = output_map1 | CONFIG.digital[i].map1;
+        }
+    }
+    // Layout Mapper Z reports d-pad in H5.
+    output_map1 = output_map1 | (((status.cyber_map[5u32] ^ 0xFFu8) & 0x0Fu8) << 2u8);
+
+    if LAST_OUTPUT_MAP1 != output_map1 {
+        show_button(4u8, 19u8, (output_map1 & 0x20u8) != 0u8); // UP
+        show_button(4u8, 22u8, (output_map1 & 0x10u8) != 0u8); // DOWN
+        show_button(4u8, 25u8, (output_map1 & 0x08u8) != 0u8); // LEFT
+        show_button(4u8, 28u8, (output_map1 & 0x04u8) != 0u8); // RIGHT
+        LAST_OUTPUT_MAP1 = output_map1;
+    }
+    if LAST_STATUS.cyber_map[0u32] != status.cyber_map[0u32] {
+        let data: u8 = status.cyber_map[0u32];
+        let inv: u8 = data ^ 0xFFu8;
+        show_button(4u8, 49u8, (inv & 0x20u8) != 0u8); // C
+        show_button(4u8, 55u8, (inv & 0x10u8) != 0u8); // D
+        show_button(4u8, 58u8, (inv & 0x08u8) != 0u8); // E1
+        show_button(4u8, 61u8, (inv & 0x04u8) != 0u8); // E2
+        show_button(4u8, 37u8, (inv & 0x02u8) != 0u8); // St
+        show_button(4u8, 34u8, (inv & 0x01u8) != 0u8); // Sl
+        LAST_STATUS.cyber_map[0u32] = data;
+    }
+    if LAST_STATUS.cyber_map[1u32] != status.cyber_map[1u32]
+        || LAST_STATUS.cyber_map[3u32] != status.cyber_map[3u32]
+    {
+        // Y / X
+        show_value(4u8, 78u8, (status.cyber_map[1u32] & 0xF0u8) | (status.cyber_map[3u32] >> 4u8));
+        show_value(4u8, 81u8, (status.cyber_map[1u32] << 4u8) | (status.cyber_map[3u32] & 0x0Fu8));
+        LAST_STATUS.cyber_map[1u32] = status.cyber_map[1u32];
+        LAST_STATUS.cyber_map[3u32] = status.cyber_map[3u32];
+    }
+    if LAST_STATUS.cyber_map[2u32] != status.cyber_map[2u32]
+        || LAST_STATUS.cyber_map[4u32] != status.cyber_map[4u32]
+    {
+        // Th / X2
+        show_value(4u8, 84u8, (status.cyber_map[2u32] & 0xF0u8) | (status.cyber_map[4u32] >> 4u8));
+        show_value(4u8, 87u8, (status.cyber_map[2u32] << 4u8) | (status.cyber_map[4u32] & 0x0Fu8));
+        LAST_STATUS.cyber_map[2u32] = status.cyber_map[2u32];
+        LAST_STATUS.cyber_map[4u32] = status.cyber_map[4u32];
+    }
+    if LAST_STATUS.cyber_map[5u32] != status.cyber_map[5u32] {
+        let data: u8 = status.cyber_map[5u32];
+        let inv: u8 = data ^ 0xFFu8;
+        show_button(4u8, 43u8, (inv & 0x80u8) != 0u8); // A
+        show_button(4u8, 46u8, (inv & 0x40u8) != 0u8); // B
+        show_button(4u8, 67u8, (inv & 0x20u8) != 0u8); // A'
+        show_button(4u8, 70u8, (inv & 0x10u8) != 0u8); // B'
+        LAST_STATUS.cyber_map[5u32] = data;
+    }
+    if LAST_STATUS.raw_digital[0u32] != status.raw_digital[0u32] {
+        let data: u8 = status.raw_digital[0u32];
+        for b in 0u8..8u8 {
+            let mask: u8 = 0x80u8 >> b;
+            show_button(7u8 +% b, 14u8, (data & mask) != 0u8);
+        }
+        LAST_STATUS.raw_digital[0u32] = data;
+    }
+    if LAST_STATUS.raw_digital[1u32] != status.raw_digital[1u32] {
+        let data: u8 = status.raw_digital[1u32];
+        for b in 0u8..8u8 {
+            let mask: u8 = 0x80u8 >> b;
+            show_button(15u8 +% b, 14u8, (data & mask) != 0u8);
+        }
+        LAST_STATUS.raw_digital[1u32] = data;
+    }
+    for i in 0u8..6u8 {
+        let idx: u32 = i as u32;
+        if LAST_STATUS.raw_analog[idx] != status.raw_analog[idx] {
+            show_value(23u8 +% i, 14u8, status.raw_analog[idx]);
+            LAST_STATUS.raw_analog[idx] = status.raw_analog[idx];
+        }
+    }
+}
+
+fn flip_cell() {
+    if CURSOR_Y <= CURSOR_DIGITAL_Y_MAX {
+        let row: u32 = CURSOR_Y as u32;
+        if CURSOR_X < 4u8 {
+            CONFIG.digital[row].map1 = CONFIG.digital[row].map1 ^ (0x20u8 >> CURSOR_X);
+        } else if CURSOR_X < 6u8 {
+            let mask: u8 = if CURSOR_X == 4u8 { 0x40u8 } else { 0x80u8 };
+            CONFIG.digital[row].map1 = CONFIG.digital[row].map1 ^ mask;
+        } else if CURSOR_X < 8u8 {
+            CONFIG.digital[row].map1 = CONFIG.digital[row].map1 ^ (0x80u8 >> CURSOR_X);
+        } else if CURSOR_X < 14u8 {
+            CONFIG.digital[row].map2 = CONFIG.digital[row].map2 ^ (0x80u8 >> (CURSOR_X -% 8u8));
+        } else if COMM_MODE != COMM_MODE_JOYPAD_MAPPER_Z {
+            CONFIG.digital[row].rapid_fire = (CONFIG.digital[row].rapid_fire +% 1u8) & 7u8;
+        }
+        show_digital(CURSOR_Y);
+    } else {
+        let index: u8 = CURSOR_Y -% CURSOR_ANALOG_Y_MIN;
+        let idx: u32 = index as u32;
+        if CURSOR_X == 0u8 {
+            CONFIG.analog[idx] = CONFIG.analog[idx] ^ 4u8;
+        } else {
+            let ch: u8 = CURSOR_X -% 1u8;
+            if (CONFIG.analog[idx] & 0xFBu8) == ch {
+                CONFIG.analog[idx] = 0xFFu8;
+            } else {
+                CONFIG.analog[idx] = ch;
+            }
+        }
+        show_analog(index);
+    }
+    DIRTY = true;
+}
+
+fn teardown() {
+    out_esc_pos(31u8, 1u8);
+    out_str("\x1b[>5l");
+    out_flush();
+    platform_kflush();
+}
+
+// ---------------------------------------------------------------------------
+// Non-blocking I/O helpers & MsConf session state machine
+// ---------------------------------------------------------------------------
+
+fn start_io(len: u8) {
+    let clen: u16 = len as u16;
+    let rlen: u16 = 6u16 +% (clen * 4u16);
+    IO_PENDING_LEN = len;
+    IO_WAITING = true;
+    IO_RESULT_READY = false;
+    IO_RESULT_ERR = 0u32;
+    platform_queue_comm(&IO_CMD[0u16..clen], &mut IO_RES[0u16..rlen]);
+}
+
+fn take_io_result(out_err: &mut u32) -> bool {
+    if !IO_WAITING || !IO_RESULT_READY {
+        return false;
+    }
+    IO_WAITING = false;
+    IO_RESULT_READY = false;
+    *out_err = IO_RESULT_ERR;
+    true
+}
+
+fn poll_bitsns_packed() -> u16 {
+    // current_bitsns: 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+    //          group:        2              2  3  7  7  7  7  5  4  6
+    //            key:        Y              Q  S dn rt up lt  N  L sp
+    let g7: u16 = (platform_bitsns(7u8) & 0x78u8) as u16;
+    let g6: u16 = ((platform_bitsns(6u8) & 0x20u8) >> 5u8) as u16;
+    let g5: u16 = ((platform_bitsns(5u8) & 0x80u8) >> 5u8) as u16;
+    let g4: u16 = ((platform_bitsns(4u8) & 0x40u8) >> 5u8) as u16;
+    let g3: u16 = (platform_bitsns(3u8) & 0x80u8) as u16;
+    let g2: u16 = ((platform_bitsns(2u8) & 0x42u8) as u16) << 7u16;
+    g7 | g6 | g5 | g4 | g3 | g2
+}
+
+// Actions requested by Running::step_running() for clean transit dispatch.
+const RUN_ACT_NONE: u8 = 0u8;
+const RUN_ACT_POLL_STATUS: u8 = 1u8;
+const RUN_ACT_SAVE_DATA: u8 = 2u8;
+const RUN_ACT_QUIT: u8 = 3u8;
+
+fn handle_running_frame() -> u8 {
+    let current_bitsns: u16 = poll_bitsns_packed();
+    let edge: u16 = current_bitsns ^ PREV_BITSNS;
+    let posedge: u16 = edge & current_bitsns;
+    PREV_BITSNS = current_bitsns;
+
+    let mut action: u8 = RUN_ACT_NONE;
+    if posedge != 0u16 {
+        show_cursor(false);
+        if COMMIT_OR_QUIT {
+            if (posedge & 0x2000u16) != 0u16 {
+                // Y: save and quit on success
+                show_status("Save Layout to Device ...");
+                if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+                    comm_mapper_save_config(true, &CONFIG);
+                    DIRTY = false;
+                    show_save_result(0u8);
+                    teardown();
+                    EXIT_CODE = 0u8;
+                    return RUN_ACT_QUIT;
+                }
+                SAVE_KIND = SAVE_KIND_COMMIT_QUIT;
+                action = RUN_ACT_SAVE_DATA;
+            } else if (posedge & 0x0004u16) != 0u16 {
+                // N: quit without saving
+                show_status("Quit");
+                teardown();
+                EXIT_CODE = 0u8;
+                return RUN_ACT_QUIT;
+            }
+        } else if (posedge & 0x0010u16) != 0u16 {
+            // Up
+            if CURSOR_Y == 0u8 {
+                CURSOR_Y = CURSOR_ANALOG_Y_MAX;
+                CURSOR_DIGITAL_X = CURSOR_X;
+                CURSOR_X = CURSOR_ANALOG_X;
+            } else {
+                CURSOR_Y = CURSOR_Y -% 1u8;
+                if CURSOR_Y == CURSOR_DIGITAL_Y_MAX {
+                    CURSOR_ANALOG_X = CURSOR_X;
+                    CURSOR_X = CURSOR_DIGITAL_X;
+                }
+            }
+        } else if (posedge & 0x0040u16) != 0u16 {
+            // Down
+            if CURSOR_Y >= CURSOR_ANALOG_Y_MAX {
+                CURSOR_Y = 0u8;
+                CURSOR_ANALOG_X = CURSOR_X;
+                CURSOR_X = CURSOR_DIGITAL_X;
+            } else {
+                CURSOR_Y = CURSOR_Y +% 1u8;
+                if CURSOR_Y == CURSOR_ANALOG_Y_MIN {
+                    CURSOR_DIGITAL_X = CURSOR_X;
+                    CURSOR_X = CURSOR_ANALOG_X;
+                }
+            }
+        } else if (posedge & 0x0008u16) != 0u16 {
+            // Left
+            if CURSOR_X == 0u8 {
+                CURSOR_X = if CURSOR_Y > CURSOR_DIGITAL_Y_MAX {
+                    CURSOR_ANALOG_X_MAX
+                } else {
+                    CURSOR_DIGITAL_X_MAX
+                };
+            } else {
+                CURSOR_X = CURSOR_X -% 1u8;
+            }
+        } else if (posedge & 0x0020u16) != 0u16 {
+            // Right
+            let max_x: u8 = if CURSOR_Y > CURSOR_DIGITAL_Y_MAX {
+                CURSOR_ANALOG_X_MAX
+            } else {
+                CURSOR_DIGITAL_X_MAX
+            };
+            if CURSOR_X >= max_x {
+                CURSOR_X = 0u8;
+            } else {
+                CURSOR_X = CURSOR_X +% 1u8;
+            }
+        } else if (posedge & 0x0001u16) != 0u16 {
+            // Space: flip bit/mode
+            flip_cell();
+            if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+                comm_mapper_save_config(false, &CONFIG);
+            } else if COMM_MODE == COMM_MODE_MOONSHOT {
+                SAVE_KIND = SAVE_KIND_FLIP;
+                action = RUN_ACT_SAVE_DATA;
+            }
+        } else if (posedge & 0x0100u16) != 0u16 {
+            // Q: quit (or prompt if dirty)
+            if DIRTY {
+                show_status("Save to persistent memory before quitting? [Y/N]");
+                COMMIT_OR_QUIT = true;
+            } else {
+                show_status("Quit");
+                teardown();
+                EXIT_CODE = 0u8;
+                return RUN_ACT_QUIT;
+            }
+        } else if (posedge & 0x0080u16) != 0u16 {
+            // S: save and commit
+            show_status("Save Layout to Device ...");
+            if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+                comm_mapper_save_config(true, &CONFIG);
+                DIRTY = false;
+                show_save_result(0u8);
+            } else {
+                SAVE_KIND = SAVE_KIND_COMMIT;
+                action = RUN_ACT_SAVE_DATA;
+            }
+        } else if (posedge & 0x0002u16) != 0u16 {
+            // L: switch label / Mapper Z layout mode
+            let count: u8 = if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z { 6u8 } else { 4u8 };
+            LABEL_TYPE = (LABEL_TYPE +% 1u8) % count;
+            show_label(LABEL_TYPE);
+        }
+        show_cursor(true);
+    }
+
+    if action == RUN_ACT_SAVE_DATA {
+        out_flush();
+        let len: u8 = ms_build_save_data(&CONFIG, &mut IO_CMD);
+        start_io(len);
+        return RUN_ACT_SAVE_DATA;
+    }
+
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        let mut st: LayoutStatus = LayoutStatus { .. };
+        layout_status_init(&mut st);
+        comm_mapper_get_status(&mut st);
+        render_status_diff(&st);
+        out_flush();
+        return RUN_ACT_NONE;
+    }
+
+    if COMM_MODE == COMM_MODE_MOONSHOT {
+        out_flush();
+        let len: u8 = ms_build_get_status(&mut IO_CMD);
+        start_io(len);
+        return RUN_ACT_POLL_STATUS;
+    }
+
+    out_flush();
+    RUN_ACT_NONE
+}
+
+machine MsConf {
+    state Init;
+    state ConnectFast;
+    state ConnectSlow;
+    state LoadingConfig;
+    state Running;
+    state PollingStatus;
+    state SavingData;
+    state StoringLayout;
+    state Committing;
+    state Done;
+
+    initial Done;
+
+    transitions {
+        Done          -> Init | Done;
+        Init          -> ConnectFast | Init;
+        ConnectFast   -> LoadingConfig | ConnectSlow | Init;
+        ConnectSlow   -> LoadingConfig | Running | Done | Init;
+        LoadingConfig -> Running | Done | Init;
+        Running       -> PollingStatus | SavingData | Done | Init;
+        PollingStatus -> Running | Init;
+        SavingData    -> StoringLayout | Running | Init;
+        StoringLayout -> Committing | Running | Init;
+        Committing    -> Running | Done | Init;
+    }
+
+    on Done {
+        fn is_done(&self) -> bool { true }
+        fn step(&mut self) {}
+    }
+
+    on _ {
+        fn is_done(&self) -> bool { false }
+    }
+
+    on Init {
+        fn step(&mut self) {
+            platform_ms_set_timeout(MS_DEFAULT_TIMEOUT);
+            let len: u8 = ms_build_get_version(&mut IO_CMD);
+            start_io(len);
+            transit ConnectFast;
+        }
+    }
+
+    on ConnectFast {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            let mut maj: u8 = 0u8;
+            let mut min: u8 = 0u8;
+            let mut pat: u8 = 0u8;
+            let parse_err: u8 = if err != 0u32 {
+                1u8
+            } else {
+                ms_parse_get_version(&IO_RES, &mut maj, &mut min, &mut pat)
+            };
+            if parse_err == 0u8 {
+                COMM_MODE = COMM_MODE_MOONSHOT;
+                VERSION_MAJOR = maj;
+                VERSION_MINOR = min;
+                VERSION_PATCH = pat;
+                let len: u8 = ms_build_load_config(&mut IO_CMD);
+                start_io(len);
+                transit LoadingConfig;
+            }
+            err_str("Moonshot (");
+            err_dec_u8(parse_err);
+            err_str("): device not found, retrying with slow mode option\n");
+            err_flush();
+            platform_ms_set_timeout(MS_SLOW_TIMEOUT);
+            let len: u8 = ms_build_get_version(&mut IO_CMD);
+            start_io(len);
+            transit ConnectSlow;
+        }
+    }
+
+    on ConnectSlow {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            let mut maj: u8 = 0u8;
+            let mut min: u8 = 0u8;
+            let mut pat: u8 = 0u8;
+            let parse_err: u8 = if err != 0u32 {
+                1u8
+            } else {
+                ms_parse_get_version(&IO_RES, &mut maj, &mut min, &mut pat)
+            };
+            if parse_err == 0u8 {
+                COMM_MODE = COMM_MODE_MOONSHOT_SLOW;
+                VERSION_MAJOR = maj;
+                VERSION_MINOR = min;
+                VERSION_PATCH = pat;
+                let len: u8 = ms_build_load_config(&mut IO_CMD);
+                start_io(len);
+                transit LoadingConfig;
+            }
+            err_str("Moonshot (");
+            err_dec_u8(parse_err);
+            err_str("): still device not found\n");
+            err_flush();
+            if comm_mapper_connect(&mut maj, &mut min, &mut pat) {
+                COMM_MODE = COMM_MODE_JOYPAD_MAPPER_Z;
+                VERSION_MAJOR = maj;
+                VERSION_MINOR = min;
+                VERSION_PATCH = pat;
+                comm_mapper_load_config(&mut CONFIG);
+                screen_setup();
+                transit Running;
+            }
+            EXIT_CODE = 1u8;
+            transit Done;
+        }
+    }
+
+    on LoadingConfig {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            let parse_err: u8 = if err != 0u32 {
+                1u8
+            } else {
+                ms_parse_load_config(&IO_CMD, &IO_RES, &mut CONFIG)
+            };
+            if parse_err == 0u8 {
+                screen_setup();
+                transit Running;
+            }
+            err_str("Moonshot (");
+            err_dec_u8(parse_err);
+            err_str("): communication failed to load configuration\n");
+            err_str("firmware: ");
+            err_dec_u8(VERSION_MAJOR);
+            err_byte(b'.');
+            err_dec2_u8(VERSION_MINOR);
+            err_byte(b'.');
+            err_dec_u8(VERSION_PATCH);
+            err_byte(0x0Au8);
+            err_flush();
+            EXIT_CODE = 2u8;
+            transit Done;
+        }
+    }
+
+    on Running {
+        fn step(&mut self) {
+            let act: u8 = handle_running_frame();
+            if act == RUN_ACT_POLL_STATUS {
+                transit PollingStatus;
+            }
+            if act == RUN_ACT_SAVE_DATA {
+                transit SavingData;
+            }
+            if act == RUN_ACT_QUIT {
+                transit Done;
+            }
+        }
+    }
+
+    on PollingStatus {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            if err == 0u32 {
+                let mut st: LayoutStatus = LayoutStatus { .. };
+                layout_status_init(&mut st);
+                if ms_parse_get_status(&IO_CMD, &IO_RES, &mut st) == 0u8 {
+                    render_status_diff(&st);
+                    out_flush();
+                }
+            }
+            transit Running;
+        }
+    }
+
+    on SavingData {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            let parse_err: u8 = if err != 0u32 {
+                1u8
+            } else {
+                ms_parse_save_data(&IO_CMD, &IO_RES)
+            };
+            if parse_err == 0u8 {
+                let len: u8 = ms_build_store_layout(&mut IO_CMD);
+                start_io(len);
+                transit StoringLayout;
+            }
+            if SAVE_KIND != SAVE_KIND_FLIP {
+                show_save_result(parse_err);
+                COMMIT_OR_QUIT = false;
+            }
+            transit Running;
+        }
+    }
+
+    on StoringLayout {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            let parse_err: u8 = if err != 0u32 {
+                6u8
+            } else {
+                ms_parse_store_layout(&IO_RES)
+            };
+            if parse_err == 0u8 {
+                if SAVE_KIND == SAVE_KIND_FLIP {
+                    transit Running;
+                }
+                if COMM_MODE != COMM_MODE_MOONSHOT_SLOW {
+                    platform_ms_set_timeout(MS_SLOW_TIMEOUT);
+                }
+                let len: u8 = ms_build_commit_config(&mut IO_CMD);
+                start_io(len);
+                transit Committing;
+            }
+            if SAVE_KIND != SAVE_KIND_FLIP {
+                show_save_result(parse_err);
+                COMMIT_OR_QUIT = false;
+            }
+            transit Running;
+        }
+    }
+
+    on Committing {
+        fn step(&mut self) {
+            let mut err: u32 = 0u32;
+            if !take_io_result(&mut err) {
+                return;
+            }
+            if COMM_MODE != COMM_MODE_MOONSHOT_SLOW {
+                platform_ms_set_timeout(MS_DEFAULT_TIMEOUT);
+            }
+            let parse_err: u8 = if err != 0u32 {
+                1u8
+            } else {
+                ms_parse_commit_config(&IO_RES)
+            };
+            if parse_err == 0u8 {
+                DIRTY = false;
+                show_save_result(0u8);
+                if SAVE_KIND == SAVE_KIND_COMMIT_QUIT {
+                    teardown();
+                    EXIT_CODE = 0u8;
+                    transit Done;
+                }
+            } else {
+                show_save_result(parse_err);
+                COMMIT_OR_QUIT = false;
+            }
+            transit Running;
+        }
+    }
+}
+
+static mut SESSION: MsConf = MsConf::new();
+
+pub fn msconf_start() {
+    OUT_LEN = 0u16;
+    ERR_LEN = 0u16;
+    COMM_MODE = COMM_MODE_MOONSHOT;
+    VERSION_MAJOR = 0u8;
+    VERSION_MINOR = 0u8;
+    VERSION_PATCH = 0u8;
+    layout_config_clear(&mut CONFIG);
+    layout_status_init(&mut LAST_STATUS);
+    LAST_OUTPUT_MAP1 = 0u8;
+    LABEL_TYPE = 0u8;
+    CURSOR_Y = 0u8;
+    CURSOR_X = 0u8;
+    CURSOR_ANALOG_X = 0u8;
+    CURSOR_DIGITAL_X = 0u8;
+    DIRTY = false;
+    COMMIT_OR_QUIT = false;
+    PREV_BITSNS = 0u16;
+    EXIT_CODE = 0u8;
+    SAVE_KIND = SAVE_KIND_FLIP;
+    IO_WAITING = false;
+    IO_RESULT_READY = false;
+    IO_RESULT_ERR = 0u32;
+    IO_PENDING_LEN = 0u8;
+    SESSION.transit(Init);
+}
+
+pub fn msconf_step() {
+    SESSION.step();
+}
+
+pub fn msconf_io_pending() -> bool {
+    IO_WAITING && !IO_RESULT_READY
+}
+
+pub fn msconf_io_len() -> u8 {
+    IO_PENDING_LEN
+}
+
+pub fn msconf_io_complete(err: u32) {
+    if IO_WAITING {
+        IO_RESULT_ERR = err;
+        IO_RESULT_READY = true;
+    }
+}
+
+pub fn msconf_is_done() -> bool {
+    SESSION.is_done()
+}
+
+pub fn msconf_exit_code() -> u8 {
+    EXIT_CODE
+}
+
+pub fn msconf_test_comm_mode() -> u8 { COMM_MODE }
+pub fn msconf_test_version_major() -> u8 { VERSION_MAJOR }
+pub fn msconf_test_version_minor() -> u8 { VERSION_MINOR }
+pub fn msconf_test_version_patch() -> u8 { VERSION_PATCH }
+pub fn msconf_test_cursor_x() -> u8 { CURSOR_X }
+pub fn msconf_test_cursor_y() -> u8 { CURSOR_Y }
+pub fn msconf_test_label_type() -> u8 { LABEL_TYPE }
+pub fn msconf_test_dirty() -> bool { DIRTY }
+pub fn msconf_test_commit_or_quit() -> bool { COMMIT_OR_QUIT }
+pub fn msconf_test_digital_map1(row: u8) -> u8 { CONFIG.digital[row as u32].map1 }
+pub fn msconf_test_analog(idx: u8) -> u8 { CONFIG.analog[idx as u32] }

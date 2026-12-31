@@ -1,0 +1,47 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+pub struct DigitalEntry {
+    map1: u8,
+    map2: u8,
+    rapid_fire: u8,
+    padding: u8,
+}
+
+pub struct LayoutConfig {
+    digital: [DigitalEntry; 16],
+    analog: [u8; 6],
+}
+
+pub struct LayoutStatus {
+    cyber_map: [u8; 6],
+    raw_digital: [u8; 2],
+    raw_analog: [u8; 6],
+}
+
+pub fn layout_config_clear(cfg: &mut LayoutConfig) {
+    for i in 0u32..16u32 {
+        cfg.digital[i].map1 = 0u8;
+        cfg.digital[i].map2 = 0u8;
+        cfg.digital[i].rapid_fire = 0u8;
+        cfg.digital[i].padding = 0u8;
+    }
+    for i in 0u32..6u32 {
+        cfg.analog[i] = 0xFFu8;
+    }
+}
+
+pub fn layout_status_init(st: &mut LayoutStatus) {
+    st.cyber_map[0u32] = 0xFFu8;
+    st.cyber_map[1u32] = 0x00u8;
+    st.cyber_map[2u32] = 0x00u8;
+    st.cyber_map[3u32] = 0x00u8;
+    st.cyber_map[4u32] = 0x00u8;
+    st.cyber_map[5u32] = 0xFFu8;
+    st.raw_digital[0u32] = 0x00u8;
+    st.raw_digital[1u32] = 0x00u8;
+    for i in 0u32..6u32 {
+        st.raw_analog[i] = 0x00u8;
+    }
+}

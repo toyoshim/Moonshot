@@ -1,0 +1,24 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Entry point for Sharp X68000 Human68k executable (`msconf.x`).
+
+use comm::*;
+use msconf::*;
+use platform::*;
+
+pub fn main() -> u16 {
+    let ssp: i32 = x68k_super_enter();
+    msconf_start();
+    while !msconf_is_done() {
+        msconf_step();
+        if msconf_io_pending() {
+            let len: u8 = msconf_io_len();
+            let err: u32 = x68k_ms_comm(len, &IO_CMD, &mut IO_RES);
+            msconf_io_complete(err);
+        }
+    }
+    x68k_super_leave(ssp);
+    msconf_exit_code() as u16
+}

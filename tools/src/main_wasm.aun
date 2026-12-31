@@ -1,0 +1,32 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// WebAssembly exported entry points for `msconf.wasm`.
+
+use msconf::*;
+
+#[export]
+pub fn msconf_wasm_start() {
+    msconf_start();
+}
+
+#[export]
+pub fn msconf_wasm_step() {
+    msconf_step();
+}
+
+#[export]
+pub fn msconf_wasm_io_complete(err: u32) {
+    msconf_io_complete(err);
+}
+
+#[export]
+pub fn msconf_wasm_is_done() -> u32 {
+    if msconf_is_done() { 1u32 } else { 0u32 }
+}
+
+#[export]
+pub fn msconf_wasm_exit_code() -> u32 {
+    msconf_exit_code() as u32
+}

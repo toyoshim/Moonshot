@@ -1,0 +1,16 @@
+# Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be found
+# in the LICENSE file.
+#
+# Root Aun manifest for Moonshot tools host unit tests (`aun test aun.toml`).
+# To build `msconf.x` (X68000) and `msconf.wasm` (Web), use `make`.
+
+sources = [
+    "src/platform/host/platform.aun",
+    "src/layout_config.aun",
+    "src/utf8_sjis.aun",
+    "src/mscmd.aun",
+    "src/comm.aun",
+    "src/msconf.aun",
+    "src/platform/host/msconf_tests.aun",
+]

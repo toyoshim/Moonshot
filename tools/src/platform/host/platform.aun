@@ -1,0 +1,89 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Host mock platform for `aun test tools/aun.toml`.
+
+pub static mut HOST_STDOUT: [u8; 4096] = [0u8; 4096];
+pub static mut HOST_STDOUT_LEN: u32 = 0u32;
+pub static mut HOST_STDERR: [u8; 512] = [0u8; 512];
+pub static mut HOST_STDERR_LEN: u32 = 0u32;
+pub static mut HOST_BITSNS: [u8; 16] = [0u8; 16];
+pub static mut HOST_TIMEOUT: u16 = 800u16;
+pub static mut HOST_KFLUSH_COUNT: u32 = 0u32;
+pub static mut HOST_IO_PENDING: bool = false;
+pub static mut HOST_IO_LEN: u8 = 0u8;
+
+pub static mut HOST_MAPPER_FEATURE: u16 = 0u16;
+pub static mut HOST_MAPPER_MEM: [u16; 128] = [0u16; 128];
+pub static mut HOST_MAPPER_COMMIT_COUNT: u32 = 0u32;
+
+pub fn host_reset() {
+    HOST_STDOUT_LEN = 0u32;
+    HOST_STDERR_LEN = 0u32;
+    for i in 0u32..16u32 {
+        HOST_BITSNS[i] = 0u8;
+    }
+    HOST_TIMEOUT = 800u16;
+    HOST_KFLUSH_COUNT = 0u32;
+    HOST_IO_PENDING = false;
+    HOST_IO_LEN = 0u8;
+    HOST_MAPPER_FEATURE = 0u16;
+    for i in 0u32..128u32 {
+        HOST_MAPPER_MEM[i] = 0u16;
+    }
+    HOST_MAPPER_COMMIT_COUNT = 0u32;
+}
+
+pub fn platform_write_stdout(data: &[u8]) {
+    let n: u32 = data.len() as u32;
+    for i in 0u32..n {
+        if HOST_STDOUT_LEN < 4096u32 {
+            HOST_STDOUT[HOST_STDOUT_LEN] = data[i];
+            HOST_STDOUT_LEN = HOST_STDOUT_LEN +% 1u32;
+        }
+    }
+}
+
+pub fn platform_write_stderr(data: &[u8]) {
+    let n: u32 = data.len() as u32;
+    for i in 0u32..n {
+        if HOST_STDERR_LEN < 512u32 {
+            HOST_STDERR[HOST_STDERR_LEN] = data[i];
+            HOST_STDERR_LEN = HOST_STDERR_LEN +% 1u32;
+        }
+    }
+}
+
+pub fn platform_bitsns(group: u8) -> u8 {
+    HOST_BITSNS[(group & 0x0Fu8) as u32]
+}
+
+pub fn platform_kflush() {
+    HOST_KFLUSH_COUNT = HOST_KFLUSH_COUNT +% 1u32;
+}
+
+pub fn platform_ms_set_timeout(timeout: u16) {
+    HOST_TIMEOUT = timeout;
+}
+
+pub fn platform_queue_comm(cmd: &[u8], _res: &mut [u8]) {
+    HOST_IO_PENDING = true;
+    HOST_IO_LEN = cmd.len() as u8;
+}
+
+pub fn platform_mapper_detect() -> u16 {
+    HOST_MAPPER_FEATURE
+}
+
+pub fn platform_mapper_read(addr: u16) -> u16 {
+    HOST_MAPPER_MEM[(addr & 0x7Fu16) as u32]
+}
+
+pub fn platform_mapper_write(addr: u16, val: u16) {
+    HOST_MAPPER_MEM[(addr & 0x7Fu16) as u32] = val;
+}
+
+pub fn platform_mapper_commit() {
+    HOST_MAPPER_COMMIT_COUNT = HOST_MAPPER_COMMIT_COUNT +% 1u32;
+}

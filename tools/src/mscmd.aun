@@ -1,0 +1,334 @@
+// Copyright 2023 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+use layout_config::*;
+
+pub const MS_DEFAULT_TIMEOUT: u16 = 800u16;
+pub const MS_SLOW_TIMEOUT: u16 = 0xFFFEu16;
+
+const LOAD_CONFIG_CMDS: [u8; 28] = [
+    0x12u8,         // Load Layout Settings
+    0xF0u8, 0x00u8, // Set Transfer Space: Scratch Memory
+    0xF1u8, 0x00u8, // Set Transfer Address: 0x00
+    0xF2u8, 0x00u8, // Set Transfer High Address: 0x00
+    0xF3u8, 0x46u8, // Set Transfer Length: 70 bytes
+    0xF5u8,         // Transfer to Host
+    0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8,
+    0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8, 0x0Au8,
+    0x0Au8, 0x0Au8, // 18 * 4 = 72 bytes (70 payload + 2 XOR checksum)
+];
+
+const SAVE_DATA_HDR: [u8; 10] = [
+    0xF0u8, 0x00u8, // Set Transfer Space: Scratch Memory
+    0xF1u8, 0x00u8, // Set Transfer Address: 0x00
+    0xF2u8, 0x00u8, // Set Transfer High Address: 0x00
+    0xF3u8, 0x46u8, // Set Transfer Length: 70 bytes
+    0xF4u8, 0x0Bu8, // Transfer to Device
+];
+
+pub fn ms_build_get_version(cmd: &mut [u8]) -> u8 {
+    cmd[0u32] = 0x00u8;
+    1u8
+}
+
+pub fn ms_parse_get_version(
+    res: &[u8],
+    major: &mut u8,
+    minor: &mut u8,
+    patch: &mut u8,
+) -> u8 {
+    let x: u8 = 0x00u8 ^ res[6u32] ^ res[7u32] ^ res[8u32];
+    if res[9u32] != x {
+        return 1u8;
+    }
+    *major = res[6u32];
+    *minor = res[7u32];
+    *patch = res[8u32];
+    0u8
+}
+
+pub fn ms_build_load_config(cmd: &mut [u8]) -> u8 {
+    for i in 0u32..28u32 {
+        cmd[i] = LOAD_CONFIG_CMDS[i];
+    }
+    28u8
+}
+
+pub fn ms_parse_load_config(cmd: &[u8], res: &[u8], cfg: &mut LayoutConfig) -> u8 {
+    let mut off: u32 = 6u32;
+    let mut i: u32 = 0u32;
+    while i < 10u32 {
+        let c: u8 = cmd[i];
+        let x: u8 = c ^ res[off] ^ res[off +% 1u32] ^ res[off +% 2u32];
+        if x != res[off +% 3u32] {
+            return 2u8;
+        }
+        if c == 0x0Au8 {
+            // nop
+        } else if c == 0x12u8 {
+            if res[off] != 0x46u8 {
+                return 3u8;
+            }
+        } else if c == 0xF0u8 || c == 0xF1u8 || c == 0xF2u8 || c == 0xF3u8 || c == 0xF5u8 {
+            if res[off] != c || res[off +% 1u32] != c || res[off +% 2u32] != c {
+                return 4u8;
+            }
+        } else {
+            return 5u8;
+        }
+        off = off +% 4u32;
+        if c >= 0xF0u8 && c != 0xF5u8 {
+            i = i +% 1u32;
+            let arg: u8 = cmd[i];
+            if res[off] != arg
+                || res[off +% 1u32] != arg
+                || res[off +% 2u32] != arg
+                || res[off +% 3u32] != arg
+            {
+                return 6u8;
+            }
+            off = off +% 4u32;
+        }
+        i = i +% 1u32;
+    }
+
+    let mut x: u8 = 0u8;
+    for j in 0u32..70u32 {
+        x = x ^ res[off +% j];
+    }
+    if x != res[off +% 71u32] {
+        return 7u8;
+    }
+    for j in 0u32..16u32 {
+        cfg.digital[j].map1 = res[off];
+        cfg.digital[j].map2 = res[off +% 1u32];
+        cfg.digital[j].rapid_fire = res[off +% 2u32];
+        cfg.digital[j].padding = res[off +% 3u32];
+        off = off +% 4u32;
+    }
+    for j in 0u32..6u32 {
+        cfg.analog[j] = res[off +% j];
+    }
+    0u8
+}
+
+pub fn ms_build_save_data(cfg: &LayoutConfig, cmd: &mut [u8]) -> u8 {
+    for i in 0u32..10u32 {
+        cmd[i] = SAVE_DATA_HDR[i];
+    }
+    let mut off: u32 = 10u32;
+    for i in 0u32..16u32 {
+        cmd[off] = cfg.digital[i].map1;
+        cmd[off +% 1u32] = cfg.digital[i].map2;
+        cmd[off +% 2u32] = cfg.digital[i].rapid_fire;
+        cmd[off +% 3u32] = cfg.digital[i].padding;
+        off = off +% 4u32;
+    }
+    for i in 0u32..6u32 {
+        cmd[off +% i] = cfg.analog[i];
+    }
+    80u8
+}
+
+pub fn ms_parse_save_data(cmd: &[u8], res: &[u8]) -> u8 {
+    let mut off: u32 = 6u32;
+    let mut i: u32 = 0u32;
+    while i < 10u32 {
+        let c: u8 = cmd[i];
+        let x: u8 = c ^ res[off] ^ res[off +% 1u32] ^ res[off +% 2u32];
+        if x != res[off +% 3u32] {
+            return 2u8;
+        }
+        if res[off] != c || res[off +% 1u32] != c || res[off +% 2u32] != c {
+            return 3u8;
+        }
+        off = off +% 4u32;
+        i = i +% 1u32;
+        let arg: u8 = cmd[i];
+        if res[off] != arg
+            || res[off +% 1u32] != arg
+            || res[off +% 2u32] != arg
+            || res[off +% 3u32] != arg
+        {
+            return 4u8;
+        }
+        off = off +% 4u32;
+        i = i +% 1u32;
+    }
+    while i < 80u32 {
+        let b: u8 = cmd[i];
+        if res[off] != b
+            || res[off +% 1u32] != b
+            || res[off +% 2u32] != b
+            || res[off +% 3u32] != b
+        {
+            return 5u8;
+        }
+        off = off +% 4u32;
+        i = i +% 1u32;
+    }
+    0u8
+}
+
+pub fn ms_build_store_layout(cmd: &mut [u8]) -> u8 {
+    cmd[0u32] = 0x11u8;
+    1u8
+}
+
+pub fn ms_parse_store_layout(res: &[u8]) -> u8 {
+    let x: u8 = 0x11u8 ^ res[6u32] ^ res[7u32] ^ res[8u32];
+    if x != res[9u32] || res[6u32] != 0x46u8 {
+        return 7u8;
+    }
+    0u8
+}
+
+pub fn ms_build_commit_config(cmd: &mut [u8]) -> u8 {
+    cmd[0u32] = 0x04u8;
+    1u8
+}
+
+pub fn ms_parse_commit_config(res: &[u8]) -> u8 {
+    let x: u8 = 0x04u8 ^ res[6u32] ^ res[7u32] ^ res[8u32];
+    if res[9u32] != x {
+        return 2u8;
+    }
+    0u8
+}
+
+pub fn ms_build_get_status(cmd: &mut [u8]) -> u8 {
+    cmd[0u32] = 0x01u8;
+    cmd[1u32] = 0x02u8;
+    cmd[2u32] = 0x03u8;
+    3u8
+}
+
+pub fn ms_parse_get_status(cmd: &[u8], res: &[u8], status: &mut LayoutStatus) -> u8 {
+    for i in 0u32..3u32 {
+        let off: u32 = 6u32 +% (i * 4u32);
+        let x: u8 = cmd[i] ^ res[off] ^ res[off +% 1u32] ^ res[off +% 2u32];
+        if res[off +% 3u32] != x {
+            return 0xFFu8;
+        }
+    }
+    for i in 0u32..6u32 {
+        status.cyber_map[i] = res[i];
+    }
+    status.raw_digital[0u32] = res[6u32];
+    status.raw_digital[1u32] = res[7u32];
+    status.raw_analog[0u32] = res[10u32];
+    status.raw_analog[1u32] = res[11u32];
+    status.raw_analog[2u32] = res[12u32];
+    status.raw_analog[3u32] = res[14u32];
+    status.raw_analog[4u32] = res[15u32];
+    status.raw_analog[5u32] = res[16u32];
+    0u8
+}
+
+#[test]
+fn test_mscmd_version_and_status_roundtrip() {
+    let mut cmd: [u8; 80] = [0u8; 80];
+    let mut res: [u8; 326] = [0u8; 326];
+
+    assert!(ms_build_get_version(&mut cmd) == 1u8 && cmd[0u32] == 0x00u8);
+    res[6u32] = 2u8;
+    res[7u32] = 0u8;
+    res[8u32] = 0u8;
+    res[9u32] = 2u8;
+    let mut maj: u8 = 0u8;
+    let mut min: u8 = 0u8;
+    let mut pat: u8 = 0u8;
+    assert!(ms_parse_get_version(&res, &mut maj, &mut min, &mut pat) == 0u8);
+    assert!(maj == 2u8 && min == 0u8 && pat == 0u8);
+    res[9u32] = 0xFFu8;
+    assert!(ms_parse_get_version(&res, &mut maj, &mut min, &mut pat) == 1u8);
+
+    assert!(ms_build_get_status(&mut cmd) == 3u8);
+    res[0u32] = 0x7Eu8;
+    res[5u32] = 0x3Fu8;
+    res[6u32] = 0x80u8; res[7u32] = 0x01u8; res[8u32] = 0x00u8; res[9u32] = 0x01u8 ^ 0x80u8 ^ 0x01u8;
+    res[10u32] = 0x11u8; res[11u32] = 0x22u8; res[12u32] = 0x33u8; res[13u32] = 0x02u8 ^ 0x11u8 ^ 0x22u8 ^ 0x33u8;
+    res[14u32] = 0x44u8; res[15u32] = 0x55u8; res[16u32] = 0x66u8; res[17u32] = 0x03u8 ^ 0x44u8 ^ 0x55u8 ^ 0x66u8;
+    let mut st: LayoutStatus = LayoutStatus { .. };
+    layout_status_init(&mut st);
+    assert!(ms_parse_get_status(&cmd, &res, &mut st) == 0u8);
+    assert!(st.cyber_map[0u32] == 0x7Eu8 && st.cyber_map[5u32] == 0x3Fu8);
+    assert!(st.raw_digital[0u32] == 0x80u8 && st.raw_digital[1u32] == 0x01u8);
+    assert!(st.raw_analog[0u32] == 0x11u8 && st.raw_analog[5u32] == 0x66u8);
+}
+
+#[test]
+fn test_mscmd_load_and_save_config_roundtrip() {
+    let mut cmd: [u8; 80] = [0u8; 80];
+    let mut res: [u8; 326] = [0u8; 326];
+    let mut cfg: LayoutConfig = LayoutConfig { .. };
+    layout_config_clear(&mut cfg);
+    cfg.digital[0u32].map1 = 0x20u8;
+    cfg.digital[12u32].map1 = 0x80u8;
+    cfg.digital[4u32].rapid_fire = 3u8;
+    cfg.analog[0u32] = 0x05u8;
+    cfg.analog[1u32] = 0x00u8;
+
+    // 1. Build & parse save data (80 bytes)
+    assert!(ms_build_save_data(&cfg, &mut cmd) == 80u8);
+    assert!(cmd[10u32] == 0x20u8 && cmd[10u32 +% 48u32] == 0x80u8 && cmd[74u32] == 0x05u8);
+    let mut off: u32 = 6u32;
+    let mut i: u32 = 0u32;
+    while i < 10u32 {
+        let c: u8 = cmd[i];
+        res[off] = c; res[off +% 1u32] = c; res[off +% 2u32] = c; res[off +% 3u32] = 0u8;
+        off = off +% 4u32;
+        i = i +% 1u32;
+        let a: u8 = cmd[i];
+        res[off] = a; res[off +% 1u32] = a; res[off +% 2u32] = a; res[off +% 3u32] = a;
+        off = off +% 4u32;
+        i = i +% 1u32;
+    }
+    while i < 80u32 {
+        let b: u8 = cmd[i];
+        res[off] = b; res[off +% 1u32] = b; res[off +% 2u32] = b; res[off +% 3u32] = b;
+        off = off +% 4u32;
+        i = i +% 1u32;
+    }
+    assert!(ms_parse_save_data(&cmd, &res) == 0u8);
+
+    // 2. Build & parse load config (28 commands)
+    let mut payload: [u8; 70] = [0u8; 70];
+    for j in 0u32..70u32 {
+        payload[j] = cmd[10u32 +% j];
+    }
+    assert!(ms_build_load_config(&mut cmd) == 28u8);
+    // Synthesize valid response
+    res[6u32] = 0x46u8; res[7u32] = 0u8; res[8u32] = 0u8; res[9u32] = 0x12u8 ^ 0x46u8;
+    let mut loff: u32 = 10u32;
+    let mut k: u32 = 1u32;
+    while k < 10u32 {
+        let c: u8 = cmd[k];
+        res[loff] = c; res[loff +% 1u32] = c; res[loff +% 2u32] = c; res[loff +% 3u32] = 0u8;
+        loff = loff +% 4u32;
+        if c != 0xF5u8 {
+            k = k +% 1u32;
+            let a: u8 = cmd[k];
+            res[loff] = a; res[loff +% 1u32] = a; res[loff +% 2u32] = a; res[loff +% 3u32] = a;
+            loff = loff +% 4u32;
+        }
+        k = k +% 1u32;
+    }
+    let mut x: u8 = 0u8;
+    for j in 0u32..70u32 {
+        res[loff +% j] = payload[j];
+        x = x ^ payload[j];
+    }
+    res[loff +% 70u32] = x;
+    res[loff +% 71u32] = x;
+
+    let mut cfg2: LayoutConfig = LayoutConfig { .. };
+    layout_config_clear(&mut cfg2);
+    assert!(ms_parse_load_config(&cmd, &res, &mut cfg2) == 0u8);
+    assert!(cfg2.digital[0u32].map1 == 0x20u8);
+    assert!(cfg2.digital[12u32].map1 == 0x80u8);
+    assert!(cfg2.digital[4u32].rapid_fire == 3u8);
+    assert!(cfg2.analog[0u32] == 0x05u8);
+    assert!(cfg2.analog[1u32] == 0x00u8);
+}
