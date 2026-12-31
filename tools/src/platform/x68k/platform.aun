@@ -59,6 +59,7 @@ pub fn platform_bitsns(group: u8) -> u8 {
 }
 
 pub fn platform_kflush() {
+    // TODO(toyoshim-i/aun#1046): Replace inline asm with dos::kflush(0u16) once added.
     // DOS _KFLUSH ($FF0C), mode 0: flush key buffer.
     unsafe {
         asm!(
@@ -99,6 +100,8 @@ pub fn platform_mapper_commit() {
 //   - REQ LOW trigger hold: ~142 cycles (~14.2 us @ 10 MHz, vs mslib.has 14.6 us)
 //   - LH / ACK poll loop: 30 cycles/iter (3.0 us @ 10 MHz) with 26-cycle edge exit
 //     (faster worst-case ACK->next-REQ turnaround than mslib.has: 11.8 us vs 14.0 us).
+// TODO(toyoshim-i/aun#1045): Switch btst + beq/bne + dbra loops to dbeq/dbne once
+// aun-m68k supports general DBcc (and revisit pure Aun after toyoshim-i/aun#1047).
 pub fn x68k_ms_comm(len: u8, cmd: &[u8], res: &mut [u8]) -> u32 {
     let cmd_ptr: u32 = if len > 0u8 {
         addr_of(cmd[0u16]) as u32

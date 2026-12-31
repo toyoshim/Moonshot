@@ -3,8 +3,8 @@
 // in the LICENSE file.
 
 // Pre-encoded UTF-8 + LF UI string resources for WebAssembly and host test builds.
-// NOTE: Uses byte string literals (b"...") because Aun's lex_string() currently
-// widens raw UTF-8 bytes via `other as char`.
+// TODO(toyoshim-i/aun#1044): Uses byte string literals (b"...") to work around
+// Aun's lex_string() double-encoding non-ASCII UTF-8 bytes in "..." literals.
 
 #[inline(always)]
 pub fn ui_nl() -> &const [u8] {
