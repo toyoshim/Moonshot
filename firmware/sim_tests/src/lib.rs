@@ -301,7 +301,7 @@ pub fn main() {
 
             let tx = String::from_utf8_lossy(&sim.peripherals.uart0.tx_log).to_string();
             assert!(
-                tx.contains("MP14-Moonshot ver 1.02.0 - HOST mode"),
+                tx.contains("MP14-Moonshot ver 2.00.0 - HOST mode"),
                 "{label}: unexpected boot UART0 output:\n{tx}"
             );
 
@@ -353,7 +353,7 @@ pub fn main() {
         assert_eq!(&r_dev.tx_data[8..12], &[0x83, 0x04, 0xC0, 0x16]); // VID 0x0483, PID 0x16C0
         assert_eq!(usb_step(&mut sim, UsbToken::Out, 0, &[]).handshake, "ACK");
 
-        // GET_DESCRIPTOR (String 2 = "Moonshot", String 3 = "1.02.0")
+        // GET_DESCRIPTOR (String 2 = "Moonshot", String 3 = "2.00.0")
         let setup_s2 = [0x80u8, 0x06, 0x02, 0x03, 0x09, 0x04, 0x40, 0x00];
         assert_eq!(usb_step(&mut sim, UsbToken::Setup, 0, &setup_s2).handshake, "ACK");
         let r_s2 = usb_step(&mut sim, UsbToken::In, 0, &[]);
@@ -365,8 +365,8 @@ pub fn main() {
         let setup_s3 = [0x80u8, 0x06, 0x03, 0x03, 0x09, 0x04, 0x40, 0x00];
         assert_eq!(usb_step(&mut sim, UsbToken::Setup, 0, &setup_s3).handshake, "ACK");
         let r_s3 = usb_step(&mut sim, UsbToken::In, 0, &[]);
-        assert_eq!(r_s3.tx_data.len(), 14); // 2 + 6*2 ("1.02.0")
-        assert_eq!(r_s3.tx_data[2], b'1');
+        assert_eq!(r_s3.tx_data.len(), 14); // 2 + 6*2 ("2.00.0")
+        assert_eq!(r_s3.tx_data[2], b'2');
         assert_eq!(r_s3.tx_data[12], b'0');
         assert_eq!(usb_step(&mut sim, UsbToken::Out, 0, &[]).handshake, "ACK");
 
@@ -394,7 +394,7 @@ pub fn main() {
         };
 
         // 1. GET_VERSION (0x00)
-        assert_eq!(cdc_cmd(0x00), [1, 2, 0, 3]);
+        assert_eq!(cdc_cmd(0x00), [2, 0, 0, 2]);
 
         // 2. LOAD_LAYOUT_SETTINGS + TRANSFER_TO_HOST (70 bytes)
         assert_eq!(cdc_cmd(0x12), [70, 0, 0, 0x12 ^ 70]);
@@ -649,7 +649,7 @@ pub fn main() {
         // Case C: Extended protocol command (GET_VERSION 0x00 + COMMIT 0x04)
         let (rx_ext, _) = run_cyber_tx(&mut sim, 10.0, &[0x00, 0x04]);
         assert_eq!(&rx_ext[0..6], &expected_cyber);
-        assert_eq!(&rx_ext[6..10], &[1, 2, 0, 3], "extended GET_VERSION response mismatch");
+        assert_eq!(&rx_ext[6..10], &[2, 0, 0, 2], "extended GET_VERSION response mismatch");
         assert_eq!(&rx_ext[10..14], &[70, 0, 0, 0x04 ^ 70], "extended COMMIT response mismatch");
     }
 
