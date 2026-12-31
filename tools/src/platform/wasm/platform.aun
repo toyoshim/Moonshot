@@ -12,6 +12,11 @@ extern "asm" {
     fn host_queue_comm(cmd: &[u8] in stack, res: &mut [u8] in stack);
 }
 
+#[inline(always)]
+pub fn platform_nl() -> &const [u8] {
+    "\n"
+}
+
 pub fn platform_write_stdout(data: &[u8]) {
     unsafe {
         host_write(1u32, data);

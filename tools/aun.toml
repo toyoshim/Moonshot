@@ -7,7 +7,6 @@
 
 sources = [
     "src/platform/host/platform.aun",
-    "src/platform/utf8/ui_res.aun",
     "src/layout_config.aun",
     "src/mscmd.aun",
     "src/comm.aun",

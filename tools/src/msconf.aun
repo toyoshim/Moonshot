@@ -6,7 +6,6 @@ use comm::*;
 use layout_config::*;
 use mscmd::*;
 use platform::*;
-use ui_res::*;
 
 pub const MSCONF_VERSION_MAJOR: u8 = 2u8;
 pub const MSCONF_VERSION_MINOR: u8 = 0u8;
@@ -184,10 +183,26 @@ fn err_dec2_u8(v: u8) {
 
 fn show_label(kind: u8) {
     out_esc_pos(3u8, 9u8);
-    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
-        out_str(ui_label_mapper(kind));
+    // Shared UTF-8 text literals: Aun encodes them to Shift-JIS at compile time
+    // for X68000 (`encoding sjis;`) and keeps UTF-8 for WebAssembly/host builds.
+    let eff: u8 = if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        kind
     } else {
-        out_str(ui_label_moonshot(kind));
+        match kind {
+            0u8 => 2u8, // Cyber
+            1u8 => 4u8, // CPSF
+            2u8 => 5u8, // MD6B
+            _   => 6u8, // NORMAL
+        }
+    };
+    match eff {
+        0u8 => out_str("Legacy>│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
+        1u8 => out_str("Std2B >│ ↑ ↓ ← → │       │ Ａ Ｂ    │          │       │              "),
+        2u8 => out_str("Cyber >│             │ Sl St │ Ａ Ｂ Ｃ │ Ｄ E1 E2 │ A' B' │+- Ｙ Ｘ Th X2"),
+        3u8 => out_str("MagPad>│ ↑ ↓ ← → │       │ Ａ Ｂ Ｃ │ Ｄ Ｌ Ｒ │       │              "),
+        4u8 => out_str(" CPSF >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｌ │ Ｘ Ｙ Ｒ │       │              "),
+        5u8 => out_str(" MD6B >│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ Ｃ │ Ｘ Ｙ Ｚ │       │              "),
+        _   => out_str("NORMAL>│ ↑ ↓ ← → │ Sl St │ Ａ Ｂ    │          │       │              "),
     }
     comm_set_layout_mode(COMM_MODE, kind);
 }
@@ -217,7 +232,11 @@ fn show_cursor(active: bool) {
 
 fn show_button(y: u8, x: u8, active: bool) {
     out_esc_pos(y, x);
-    out_str(ui_glyph(active));
+    if active {
+        out_str("●");
+    } else {
+        out_str("○");
+    }
 }
 
 fn show_value(y: u8, x: u8, val: u8) {
@@ -327,7 +346,11 @@ fn show_analog(i: u8) {
     }
     for ch in 0u8..4u8 {
         out_byte(b' ');
-        out_str(ui_glyph(dst_ch == ch));
+        if dst_ch == ch {
+            out_str("●");
+        } else {
+            out_str("○");
+        }
     }
 }
 
@@ -345,13 +368,14 @@ fn show_config() {
 fn print_screen_line(s: &const [u8]) {
     out_esc_right(5u8);
     out_str(s);
-    out_str(ui_nl());
+    out_str(platform_nl());
 }
 
-fn print_digital_row(row: u8) {
+fn print_digital_row(prefix: &const [u8]) {
     out_esc_right(5u8);
-    out_str(ui_digital_prefix(row));
-    out_str(ui_digital_tail());
+    out_str(prefix);
+    out_str("│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │       OFF     ┃");
+    out_str(platform_nl());
 }
 
 fn screen_setup() {
@@ -361,19 +385,38 @@ fn screen_setup() {
     } else {
         print_screen_line("                          * Moonshot Layout Configurations *                          ");
     }
-    print_screen_line(ui_border_top());
-    print_screen_line(ui_row_header());
-    print_screen_line(ui_row_output());
-    print_screen_line(ui_border_mid());
-    print_screen_line(ui_row_input());
-    for row in 0u8..16u8 {
-        print_digital_row(row);
+    print_screen_line("┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓");
+    print_screen_line("┃<      >│             │       │          │          │       │               ┃");
+    print_screen_line("┃[OUTPUT]│ ○ ○ ○ ○ │ ○ ○ │ ○ ○ ○ │ ○ ○ ○ │ ○ ○ │   00 00 00 00 ┃");
+    print_screen_line("┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫");
+    print_screen_line("┃[INPUT] │                   Layout Map Matrix                   │   RAPID FIRE  ┃");
+    print_digital_row("┃  ↑  ○");
+    print_digital_row("┃  ↓  ○");
+    print_digital_row("┃  ←  ○");
+    print_digital_row("┃  →  ○");
+    print_digital_row("┃ Dig1 ○");
+    print_digital_row("┃ Dig2 ○");
+    print_digital_row("┃ Dig3 ○");
+    print_digital_row("┃ Dig4 ○");
+    print_digital_row("┃ Dig5 ○");
+    print_digital_row("┃ Dig6 ○");
+    print_digital_row("┃ Dig7 ○");
+    print_digital_row("┃ Dig8 ○");
+    print_digital_row("┃ Dig9 ○");
+    print_digital_row("┃ DigA ○");
+    print_digital_row("┃ DigB ○");
+    print_digital_row("┃ DigC ○");
+    print_screen_line("┃ Ana1 00│                                                       │ + ○ ○ ○ ○ ┃");
+    if COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z {
+        print_screen_line("┃ Ana2 00│ L: Layout Mode (Legacy/Std2B/Cyber/Mag.Pad/CPSF/MD6B) │ + ○ ○ ○ ○ ┃");
+    } else {
+        print_screen_line("┃ Ana2 00│ L: Label Switch (Cyber/CPSF/MD6B)                     │ + ○ ○ ○ ○ ┃");
     }
-    let mapper_mode: bool = COMM_MODE == COMM_MODE_JOYPAD_MAPPER_Z;
-    for row in 0u8..6u8 {
-        print_screen_line(ui_row_ana(row, mapper_mode));
-    }
-    print_screen_line(ui_border_bot());
+    print_screen_line("┃ Ana3 00│ S: Save to Device                                     │ + ○ ○ ○ ○ ┃");
+    print_screen_line("┃ Ana4 00│ Q: Quit                                               │ + ○ ○ ○ ○ ┃");
+    print_screen_line("┃ Ana5 00│                             MsConfig Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
+    print_screen_line("┃ Ana6 00│                             Firmware Version : 0.00.0 │ + ○ ○ ○ ○ ┃");
+    print_screen_line("┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛");
 
     LABEL_TYPE = comm_get_layout_mode(COMM_MODE);
     show_label(LABEL_TYPE);
@@ -768,7 +811,7 @@ machine MsConf {
             err_str("Moonshot (");
             err_dec_u8(parse_err);
             err_str("): device not found, retrying with slow mode option");
-            err_str(ui_nl());
+            err_str(platform_nl());
             err_flush();
             platform_ms_set_timeout(MS_SLOW_TIMEOUT);
             let len: u8 = ms_build_get_version(&mut IO_CMD);
@@ -803,7 +846,7 @@ machine MsConf {
             err_str("Moonshot (");
             err_dec_u8(parse_err);
             err_str("): still device not found");
-            err_str(ui_nl());
+            err_str(platform_nl());
             err_flush();
             if comm_mapper_connect(&mut maj, &mut min, &mut pat) {
                 COMM_MODE = COMM_MODE_JOYPAD_MAPPER_Z;
@@ -837,14 +880,14 @@ machine MsConf {
             err_str("Moonshot (");
             err_dec_u8(parse_err);
             err_str("): communication failed to load configuration");
-            err_str(ui_nl());
+            err_str(platform_nl());
             err_str("firmware: ");
             err_dec_u8(VERSION_MAJOR);
             err_byte(b'.');
             err_dec2_u8(VERSION_MINOR);
             err_byte(b'.');
             err_dec_u8(VERSION_PATCH);
-            err_str(ui_nl());
+            err_str(platform_nl());
             err_flush();
             EXIT_CODE = 2u8;
             transit Done;
