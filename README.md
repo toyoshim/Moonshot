@@ -9,9 +9,9 @@ The CH559 firmware under `firmware/` is written in [Aun](https://github.com/toyo
 
 ### ROM Size vs Legacy C (SDCC)
 
-Measured with Aun `48af4751` (`--release`, CH559 DataFlash boundary `0xEC00` = 60,416 B):
+Measured with Aun `2327cfd7` (`--release`, CH559 DataFlash boundary `0xEC00` = 60,416 B):
 
-| Target | Legacy C (SDCC) | Aun (`48af4751`) | Delta | RAM (`Data` / `XData` / `Stack`) |
+| Target | Legacy C (SDCC) | Aun (`2327cfd7`) | Delta | RAM (`Data` / `XData` / `Stack`) |
 |---|---:|---:|---:|---|
 | **MS2** (`moonshot.bin`) | 53,362 B | **48,480 B** | **-4,882 B (-9.1%)** | 215 B / 5,888 B / 29 B |
 | **PROTO1** (`moonshot_proto1.bin`) | 52,816 B | **46,709 B** | **-6,107 B (-11.6%)** | 215 B / 5,888 B / 29 B |
@@ -32,11 +32,11 @@ The configuration tool (`msconf`) under `tools/` shares one Aun codebase (`tools
 
 ### Binary Size vs Legacy C (GCC/HAS & Emscripten)
 
-Measured with Aun `48af4751` (`--release --opt size`):
+Measured with Aun `2327cfd7` (`--release --opt size`):
 
-| Artifact | Legacy (GCC/HAS / Emscripten) | Aun (`48af4751`) | Delta |
+| Artifact | Legacy (GCC/HAS / Emscripten) | Aun (`2327cfd7`) | Delta |
 |---|---:|---:|---:|
-| **X68000** (`tools/msconf.x`) | 26,128 B | **14,044 B** | **-12,084 B (-46.2%)** |
+| **X68000** (`tools/msconf.x`) | 26,128 B | **13,782 B** | **-12,346 B (-47.3%)** |
 | **WebAssembly** (`docs/msconf.wasm`) | 81,966 B | **15,353 B** | **-66,613 B (-81.3%)** |
 | **Web JS glue** (`docs/msconf.js`) | 73,517 B | **4,623 B** | **-68,894 B (-93.7%)** |
 | **Web total** (`wasm` + `js`) | 155,483 B | **19,976 B** | **-135,507 B (-87.2%)** |
